@@ -1,0 +1,35 @@
+{
+  "name": "pod-order-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Quản lý đơn POD Poshmark - thay thế Google Sheets (Poshmark US T12)",
+  "scripts": {
+    "setup": "node server/migrate.js && node server/seed.js --if-empty",
+    "build": "vite build --config web/vite.config.js",
+    "start": "node --no-warnings=ExperimentalWarning server/index.js",
+    "dev:web": "vite --config web/vite.config.js",
+    "migrate": "node --no-warnings=ExperimentalWarning server/migrate.js",
+    "seed": "node --no-warnings=ExperimentalWarning server/seed.js --reset",
+    "test": "node --no-warnings=ExperimentalWarning --test test/unit/*.test.js",
+    "test:e2e": "node --no-warnings=ExperimentalWarning test/e2e/acceptance.mjs",
+    "test:e2e:o27": "node test/e2e/order2027.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "playwright-core": "^1.66.1",
+    "vite": "^6.4.6"
+  }
+}

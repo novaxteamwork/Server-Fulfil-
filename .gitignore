@@ -1,0 +1,30 @@
+# Phụ thuộc & bản build
+node_modules/
+.npm-cache/
+web/dist/
+.venv/
+tools/bin/
+__pycache__/
+*.pyc
+
+# Dữ liệu sinh ra khi chạy (database, sao lưu, label, ảnh, token OAuth, log)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+
+# Mẫu Order 2027 đọc từ Google Sheets thật (tự sinh lại bằng "Đọc mẫu")
+config/order_2027_template.json
+config/order_2027_template.history/
+
+# Bí mật
+.env
+.env.*
+client_secret*.json
+credentials*.json
+token*.json
+
+# Hệ điều hành
+.DS_Store
