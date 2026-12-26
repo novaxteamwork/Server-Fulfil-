@@ -226,4 +226,36 @@ CREATE TABLE IF NOT EXISTS mockups (
 CREATE INDEX IF NOT EXISTS idx_mockups_hash ON mockups(mockup_front_hash);
 `
   }
+  ,{
+    version: 5,
+    // Đồng bộ trang Order → Google Sheets "Poshmark US T12". Bảng RIÊNG theo module/nơi ghi, chỉ THÊM bảng mới.
+    // Không dùng số dòng làm định danh: khoá = (module, đơn, spreadsheet, worksheet).
+    sql: `
+CREATE TABLE IF NOT EXISTS sheet_sync (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  module_name TEXT NOT NULL,                     -- ORDER_T12
+  local_order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  local_order_item_id INTEGER,                   -- trang Order: một dòng/đơn → NULL
+  destination_spreadsheet_id TEXT NOT NULL,
+  destination_worksheet_gid INTEGER NOT NULL,
+  destination_row_number INTEGER,                -- vị trí lúc ghi (chỉ tham khảo)
+  status TEXT NOT NULL DEFAULT 'pending',        -- pending | writing | verify | synced | error | duplicate | review | label_updated
+  origin TEXT NOT NULL DEFAULT 'manual',         -- manual | auto
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  synced_at TEXT,
+  gmail_message_id TEXT, attachment_id TEXT, label_hash TEXT, drive_file_id TEXT,
+  marketplace_order_id TEXT, tracking TEXT, acc_name TEXT, buyer_id TEXT,
+  verification_data TEXT,                        -- JSON: ô đã ghi, dòng, ảnh chụp cột bảo vệ trước/sau
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(module_name, local_order_id, destination_spreadsheet_id, destination_worksheet_gid)
+);
+CREATE INDEX IF NOT EXISTS idx_sheet_sync_status ON sheet_sync(module_name, status, next_attempt_at);
+CREATE TABLE IF NOT EXISTS sheet_sync_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  module_name TEXT NOT NULL, at TEXT NOT NULL, local_order_id INTEGER, action TEXT NOT NULL, ok INTEGER NOT NULL, message TEXT, rows TEXT
+);
+`
+  }
 ];

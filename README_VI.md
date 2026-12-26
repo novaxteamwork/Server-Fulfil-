@@ -127,3 +127,5 @@ data/     demo/ · live/ (CSDL SQLite, nhãn PDF, Drive mô phỏng, cache ảnh
 - Mẫu trích xuất (Buyer, Order ID, Earning) dựa trên định dạng phổ biến; nếu email Poshmark thực tế khác, cần chỉnh regex trong `server/pdf.js`.
 - Đọc mã vạch từ ảnh chưa hỗ trợ; OCR chỉ chạy khi máy có `tesseract` và `pdftoppm` (`brew install tesseract poppler`).
 - Không gửi đơn sang API nhà in (theo yêu cầu phiên bản này).
+
+- Đồng bộ trang Order → Google Sheets "Poshmark US T12": xem [docs/ORDER_T12.md](docs/ORDER_T12.md)

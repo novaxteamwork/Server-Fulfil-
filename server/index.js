@@ -15,6 +15,7 @@ import { authUrl, exchangeCode, isConnected, oauthConfig, accessToken } from './
 import { ocrAvailable } from './pdf.js';
 import { cropAvailable, barcodeAvailable } from './crop.js';
 import { mountO27, startO27Worker } from './o27/routes.js';
+import { mountT12, startT12Worker } from './t12/routes.js';
 import { localImagePath } from './mockup/service.js';
 import { hasSheetsScope } from './o27/sheets.js';
 
@@ -313,6 +314,7 @@ app.post('/api/export', wrap(async (req, res) => {
 }));
 
 mountO27(app, ctx, wrap);
+mountT12(app, ctx, wrap);
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Không tìm thấy API' }));
 
@@ -336,5 +338,6 @@ setInterval(async () => {
 }, 30000).unref();
 
 startO27Worker(ctx);
+startT12Worker(ctx);
 
 app.listen(PORT, HOST, () => console.log(`\n  POD Order Manager đang chạy: http://localhost:${PORT}  (chế độ: ${currentMode()})\n`));

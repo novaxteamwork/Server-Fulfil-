@@ -4,6 +4,7 @@ import Grid from './Grid.jsx';
 import { COLS, COL, VIEWS, ALL_KEYS, isEditable, cellText, sortValue, toTSV, fmtDate } from './columns.js';
 import { Modal, Popover, PdfViewer, ImagePreview, copyText, openDrive } from './ui.jsx';
 import { enrichOrder, normalizeField, driveId } from '../../server/logic.js';
+import { useT12, T12Bar, T12PreviewModal, T12_COLOR } from './T12Sync.jsx';
 
 const PREF_KEY = 'pod.prefs.v1';
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch { return {}; } };
@@ -20,6 +21,8 @@ export default function OrdersPage({ state, refreshState, notify }) {
   const [modal, setModal] = useState(null);
   const [menu, setMenu] = useState(null);
   const undoStack = useRef([]);
+  const [t12, reloadT12] = useT12();
+  const [t12Preview, setT12Preview] = useState(null);
   const opts = state.settings.options;
   const mode = state.mode;
 
@@ -156,6 +159,14 @@ export default function OrdersPage({ state, refreshState, notify }) {
     imageMenu: (anchor, row, field, pickFile) => setMenu({ anchor, row, field, pickFile }),
   };
 
+  // Cột STT: chấm trạng thái đồng bộ Poshmark US T12 (không thêm cột, không đổi dữ liệu xuất)
+  const renderSheetStt = useCallback((col, row) => {
+    if (col.kind !== 'stt' || !t12) return undefined;
+    const x = t12.byOrder[row.id]; const label = x?.label || 'Chưa đồng bộ';
+    const miss = ['type', 'size', 'color', 'ff', 'design_mt'].filter(k => !row[k]).map(k => COL[k].title);
+    const tip = `Poshmark US T12: ${label}${x?.row ? ` (dòng ${x.row})` : ''}${x?.error ? `\n${x.error}` : ''}\n${miss.length ? `Chưa đủ thông tin đi đơn: thiếu ${miss.join(', ')}` : 'Đủ thông tin đi đơn'}`;
+    return <span className="stt" title={tip} data-t12={label}>{row.stt}<i className="t12dot" style={{ background: T12_COLOR[label] }} /></span>;
+  }, [t12]);
   const labelBtn = useRef(null), exportBtn = useRef(null);
   const savingText = saving.pending ? 'Đang lưu…' : saving.error ? `⚠ Lỗi lưu` : saving.last ? `✓ Đã lưu ${saving.last.toLocaleTimeString('vi-VN')}` : '✓ Tự động lưu';
 
@@ -199,6 +210,8 @@ export default function OrdersPage({ state, refreshState, notify }) {
         <span className={'saving' + (saving.error ? ' err' : saving.pending ? ' busy' : '')} title={saving.error || ''} data-testid="saving">{savingText}</span>
       </div>
 
+      <T12Bar t={t12} reload={reloadT12} selectedIds={[...rowSel]} notify={notify} onPreview={setT12Preview} />
+
       {mode === 'demo' && (prefs.demoBar ? (
         <div className="demobar">
           <b>Demo:</b>
@@ -215,7 +228,7 @@ export default function OrdersPage({ state, refreshState, notify }) {
         <Grid rows={rows} columns={columns} frozen={frozen} widthOf={c => prefs.widths[c.key] || c.width}
           onResize={(k, w) => setPref('widths', ws => { const n = { ...ws }; if (w === null) delete n[k]; else n[k] = w; return n; })}
           sort={prefs.sort || {}} onSort={onSort} options={opts} onCommit={commit} onUndo={undo} rowSel={rowSel} setRowSel={setRowSel}
-          actions={actions} pasteKeys={pasteKeys} zoom={prefs.zoom} flashId={flashId} statusColor={statusColor} showLetters={prefs.showLetters} notify={notify} />
+          actions={actions} pasteKeys={pasteKeys} zoom={prefs.zoom} flashId={flashId} statusColor={statusColor} showLetters={prefs.showLetters} notify={notify} renderCell={renderSheetStt} />
       ) : <div className="loading">Đang tải đơn…</div>}
 
       {menu?.type === 'export' && (
@@ -248,6 +261,7 @@ export default function OrdersPage({ state, refreshState, notify }) {
       {modal?.type === 'pdf' && <PdfViewer order={byId.get(modal.row.id) || modal.row} mode={mode} onClose={() => setModal(null)} notify={notify} />}
       {modal?.type === 'img' && <ImagePreview value={modal.value} title={modal.title} mode={mode} onClose={() => setModal(null)} notify={notify} />}
       {modal?.type === 'upload' && <UploadLabelModal state={state} onClose={() => setModal(null)} onDone={async results => { setModal(null); for (const r of results) await afterInbound(r); }} notify={notify} />}
+      {t12Preview && <T12PreviewModal req={t12Preview} onClose={() => setT12Preview(null)} notify={notify} onDone={reloadT12} />}
       {modal?.type === 'bulk' && <BulkEditModal rows={selectedRows()} opts={opts} onClose={() => setModal(null)} onApply={(field, value) => { commit(selectedRows().map(r => ({ id: r.id, changes: { [field]: value } }))); setModal(null); notify(`Đã cập nhật ${COL[field].title} cho ${rowSel.size} dòng`); }} />}
       {modal?.type === 'cols' && <ColumnSettings view={view} prefs={prefs} setPrefs={setPrefs} onClose={() => setModal(null)} />}
     </div>

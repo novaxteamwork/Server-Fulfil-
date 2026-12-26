@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { COL } from './columns.js';
+import { T12Settings } from './T12Sync.jsx';
 
 const IMG_ADDONS = ['design_ms', 'sleeve_left', 'sleeve_right', 'cross_front', 'cross_back', 'special_1', 'hood'];
 
@@ -68,6 +69,8 @@ export default function SettingsPage({ state, refreshState, notify }) {
         <p className="muted small">Ứng dụng không tự bịa giá nhà in. Nhập giá thực tế của bạn. Quy tắc có Size cụ thể được ưu tiên hơn quy tắc “mọi size”. Phụ phí cộng thêm khi ô thiết kế tương ứng có dữ liệu.</p>
         <CostRules rules={s.cost_rules} opt={opt} onSave={rules => save({ cost_rules: rules }, 'Đã lưu bảng giá')} />
       </section>
+
+      <T12Settings notify={notify} />
 
       <section>
         <h3>Google (chế độ Live)</h3>

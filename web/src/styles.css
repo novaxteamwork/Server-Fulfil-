@@ -188,3 +188,18 @@ table.accounts input { height: 26px; }
 .mk-cell img { width: 50px; height: 50px; object-fit: contain; cursor: zoom-in; border-radius: 3px; background: #fff; }
 .mk-big { display: flex; justify-content: center; background: #f8fafc; border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 .mk-big img { max-width: 100%; max-height: 70vh; object-fit: contain; }
+
+/* Đồng bộ Poshmark US T12 (trang Order) */
+.t12bar { display: flex; align-items: center; gap: 8px; padding: 3px 10px; background: #f0f9ff; border-bottom: 1px solid #bae6fd; font-size: 12px; flex-wrap: wrap; }
+.t12bar .toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.t12dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 4px; vertical-align: middle; }
+.t12-dest { margin-bottom: 8px; }
+.t12-plans, .t12-cells { width: 100%; border-collapse: collapse; font-size: 12px; }
+.t12-plans th, .t12-plans td, .t12-cells th, .t12-cells td { border-bottom: 1px solid #e5e7eb; padding: 3px 6px; text-align: left; vertical-align: top; }
+.t12-plans tr.on > td { background: #f0f9ff; }
+.t12-cells { margin: 4px 0 8px; background: #fff; }
+.t12-cells td.mono, .t12-cells .mono { font-family: ui-monospace, Menlo, monospace; word-break: break-all; }
+.badge { display: inline-block; padding: 0 6px; border-radius: 9px; color: #fff; background: var(--c); font-size: 11px; white-space: nowrap; }
+.t12-inspect { margin-top: 8px; background: #f9fafb; border: 1px solid #e5e7eb; padding: 6px 8px; border-radius: 4px; line-height: 1.6; }
+.steps .bad { color: #b91c1c; } .steps .ok { color: #166534; }
+.err-text { color: #b91c1c; }

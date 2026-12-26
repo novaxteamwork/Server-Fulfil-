@@ -168,6 +168,7 @@ try {
   ok('B5', 'Bố cục không tràn ngang (1280px)', overflow2 <= 0, `overflow=${overflow2}px`);
   await page.screenshot({ path: path.join(OUT, '05-orders-1280.png') });
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => { const w = document.querySelector('.grid-wrap'); if (w) w.scrollTop = w.scrollHeight; }); await sleep(200); // lưới ảo hoá: cuộn tới dòng 31
   await cell(31, 'label_url').locator('button').click(); await page.waitForSelector('[data-testid=pdf-viewer] iframe'); await sleep(800);
   await page.click('text=Lịch sử nhãn'); await sleep(200);
   ok('B6', 'Xem PDF + Lịch sử nhãn', (await page.locator('[data-testid=pdf-viewer] table tbody tr').count()) >= 1);
