@@ -46,7 +46,8 @@ function assertNoProtected(c) {
 // ---------- Guard ----------
 const uc = (c0, c1, values, fields = 'userEnteredValue', sheetId = GID, row = 9) => ({ updateCells: { range: { sheetId, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: c0, endColumnIndex: c1 }, rows: [{ values }], fields } });
 const V = s => ({ userEnteredValue: { stringValue: s } });
-test('Guard: chặn mọi lệnh chạm cột bảo vệ D, H, N, U, Y, AD, AE', () => {
+test('Guard: chặn mọi lệnh chạm cột bảo vệ D, H, N, Y, AD, AE (U không còn bảo vệ)', () => {
+  assert.deepEqual([...C.PROTECTED], ['D', 'H', 'N', 'Y', 'AD', 'AE']); assert.ok(!C.PROTECTED.includes('U'));
   for (const L of C.PROTECTED) { const i = colIndex(L); assert.throws(() => C.guardT12Requests([uc(i, i + 1, [V('x')])], { sheetId: GID }), /cột được bảo vệ/, L); }
   assert.throws(() => C.guardT12Requests([uc(2, 5, [V('a'), V('b'), V('c')])], { sheetId: GID }), /cột được bảo vệ D/, 'lệnh gộp C:E chạm D');
   assert.ok(C.guardT12Requests([uc(4, 7, [V('a'), V('b'), V('c')])], { sheetId: GID }));
@@ -54,7 +55,7 @@ test('Guard: chặn mọi lệnh chạm cột bảo vệ D, H, N, U, Y, AD, AE',
 test('Guard: chặn field mask "*", công thức, chuỗi rỗng/null, giá trị giữ chỗ, sai worksheet, ngoài A:AH, lệnh khác updateCells, nhiều dòng', () => {
   const G = r => () => C.guardT12Requests(r, { sheetId: GID });
   assert.throws(G([uc(4, 5, [V('a')], '*')]), /field mask/);
-  assert.throws(G([uc(4, 5, [V('a')], 'userEnteredValue,userEnteredFormat')]), /field mask/);
+  assert.throws(G([uc(4, 5, [V('a')], 'userEnteredValue,userEnteredFormat')]), /field mask|định dạng/);
   assert.throws(G([uc(4, 5, [{ userEnteredValue: { formulaValue: '=1' } }])]), /công thức/);
   assert.throws(G([uc(4, 5, [V('')])]), /chuỗi rỗng/);
   assert.throws(G([uc(4, 5, [{}])]), /rỗng\/null/);
@@ -65,7 +66,18 @@ test('Guard: chặn field mask "*", công thức, chuỗi rỗng/null, giá tr�
   assert.throws(G([{ deleteDimension: {} }]), /updateCells/);
   assert.throws(G([{ appendCells: {} }]), /updateCells/);
   assert.throws(G([{ updateCells: { range: { sheetId: GID, startRowIndex: 8, endRowIndex: 10, startColumnIndex: 4, endColumnIndex: 5 }, rows: [{ values: [V('a')] }, { values: [V('b')] }], fields: 'userEnteredValue' } }]), /một dòng/);
-  assert.throws(G([uc(4, 5, [V('a')], C.LABEL_FIELDS)]), /chỉ ô Q/);
+  assert.throws(G([uc(4, 5, [V('a')], C.FIELDS.Q)]), /chỉ ô C \(Date\), Q/);
+  const url = 'https://drive.google.com/file/d/1LABELlabelLABELlabelLABEL9999/view';
+  assert.ok(C.guardT12Requests([uc(16, 17, [C.labelCell(url)], C.FIELDS.Q)], { sheetId: GID }), 'Q nguyên URL hợp lệ');
+  assert.throws(G([uc(16, 17, [{ ...C.labelCell(url), userEnteredValue: { stringValue: 'PDF' } }], C.FIELDS.Q)]), /nguyên URL Google Drive/, 'không cho chữ PDF');
+  assert.throws(G([uc(16, 17, [{ ...C.labelCell(url), userEnteredFormat: { textFormat: { link: { uri: url + 'x' } } } }], C.FIELDS.Q)]), /trùng URL hiển thị/);
+  assert.throws(G([uc(20, 21, [C.mockupCell(url)], C.FIELDS.Q)]), /field mask không cho phép cho cột U/);
+  assert.throws(G([uc(20, 21, [C.mockupCell('https://poshmark.com/img/abc.jpg')], C.FIELDS.U)]), /nguyên URL Google Drive/, 'không URL tạm từ email');
+  assert.ok(C.guardT12Requests([uc(2, 3, [C.dateCell(46382)], C.FIELDS.C)], { sheetId: GID }));
+  assert.ok(C.guardT12Requests([uc(2, 3, [{ userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'd/m/yyyy' } } }], C.FIELDS.C_FMT)], { sheetId: GID }), 'C chỉ định dạng');
+  assert.throws(G([uc(2, 3, [{ userEnteredValue: { numberValue: 1 }, userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'd/m/yyyy' } } }], C.FIELDS.C_FMT)]), /chỉ được đặt định dạng ngày/);
+  assert.throws(G([uc(2, 3, [{ userEnteredValue: { stringValue: '26/12/2026' } }], C.FIELDS.C)]), /serial ngày/, 'ngày không ghi dạng chữ');
+  assert.throws(G([uc(17, 18, [C.dateCell(1)], C.FIELDS.C)]), /field mask không cho phép|chỉ ô C/);
   assert.throws(G([]), /không có lệnh/);
 });
 
@@ -97,12 +109,19 @@ test('Đồng bộ đơn mới: ghi đúng ô được phép; Team FDx, công th
   const after = snapshot(c);
   assert.deepEqual(cellAt(c, 8, 'D').uev, { stringValue: 'FDx' }, 'Team FDx giữ nguyên');
   for (const L of ['H', 'N', 'AD', 'AE']) assert.deepEqual(after[`7,${colIndex(L)}`], before[`7,${colIndex(L)}`], `công thức ${L} không đổi`);
-  assert.equal(cellAt(c, 8, 'U'), undefined, 'không ghi Mockup MT'); assert.equal(cellAt(c, 8, 'Y'), undefined, 'Y trống');
+  const u = cellAt(c, 8, 'U'); assert.deepEqual(u.uev, { stringValue: 'https://drive.google.com/file/d/1MOCKUPmockupMOCKUPmockup0001/view' }, 'U = URL Drive Mockup MT đầy đủ');
+  assert.equal(u.fmt.textFormat.link.uri, u.uev.stringValue, 'liên kết U = chính URL'); assert.ok(!/Mockup$|IMAGE|base64/.test(u.uev.stringValue));
+  assert.equal(cellAt(c, 8, 'Y'), undefined, 'Y trống');
   for (const L of ['I', 'J', 'K', 'L']) assert.equal(cellAt(c, 8, L)?.uev, undefined, `${L} thuộc vùng bảo vệ — không ghi`);
   assert.deepEqual(cellAt(c, 8, 'C').uev, { numberValue: isoToSerial('2026-12-26') }, 'ngày dạng số (native date)');
+  assert.equal(isoToSerial('2026-12-26'), 46382, '46382 = 26/12/2026 (không đảo ngày/tháng)');
+  assert.deepEqual(cellAt(c, 8, 'C').fmt.numberFormat, { type: 'DATE', pattern: 'd/m/yyyy' }, 'C có định dạng DATE d/m/yyyy');
   assert.deepEqual(cellAt(c, 8, 'E').uev, { stringValue: 'Thơ' }); assert.deepEqual(cellAt(c, 8, 'F').uev, { stringValue: 'FD23' });
   assert.deepEqual(cellAt(c, 8, 'AH').uev, { stringValue: o.trk }, 'tracking là chuỗi, giữ số 0 đầu'); assert.equal(cellAt(c, 8, 'AH').uev.stringValue.length, o.trk.length);
-  const q = cellAt(c, 8, 'Q'); assert.deepEqual(q.uev, { stringValue: 'PDF' }); assert.match(q.fmt.textFormat.link.uri, /1LABELlabel/); assert.equal(q.fmt.textFormat.bold, true); assert.equal(q.fmt.horizontalAlignment, 'CENTER');
+  const q = cellAt(c, 8, 'Q'); assert.match(q.uev.stringValue, /^https:\/\/drive\.google\.com\/file\/d\/1LABELlabel\w+\/view$/, 'Q hiển thị nguyên URL'); assert.notEqual(q.uev.stringValue, 'PDF');
+  assert.equal(q.fmt.textFormat.link.uri, q.uev.stringValue, 'click mở đúng file Drive'); assert.equal(q.fmt.textFormat.underline, true); assert.equal(q.fmt.textFormat.bold, false);
+  assert.deepEqual(q.fmt.textFormat.foregroundColorStyle.rgbColor, C.LINK_BLUE, 'chữ xanh dương'); assert.equal(q.fmt.horizontalAlignment, 'LEFT'); assert.equal(q.fmt.backgroundColor, undefined, 'không tô nền');
+  const qReq = allWrites(c).find(rq => rq.updateCells.range.startColumnIndex === 16).updateCells; assert.ok(!qReq.fields.includes('backgroundColor'), 'field mask Q không chạm màu nền');
   assert.deepEqual(after[`7,${colIndex('E')}`].dv, before[`7,${colIndex('E')}`].dv, 'dropdown giữ nguyên');
   for (const [k, v] of Object.entries(before)) { const [rr, cc] = k.split(',').map(Number); if (rr !== 7) assert.deepEqual(after[k], v, `ô ${k} ngoài dòng đích không đổi`); else if (v.dv) assert.deepEqual(after[k].dv, v.dv); }
   assert.equal(cellAt(c, 8, 'P')?.uev, undefined, 'dropdown P không có "Chưa đi" → để trống');
@@ -226,4 +245,119 @@ test('Hai module độc lập: đồng bộ T12 không đụng bảng/cấu hìn
   assert.throws(() => E.saveT12Settings(db, 'demo', { sheet_name: 'SAN PM' }), /Không được đồng bộ/);
   const src = fs.readFileSync(new URL('../../server/t12/engine.js', import.meta.url), 'utf8');
   assert.ok(!/o27\/engine|o27_sync/.test(src), 'engine T12 không dùng engine/bảng của Order 2027');
+  const sp = fs.readFileSync(new URL('../../server/t12/sanpm.js', import.meta.url), 'utf8');
+  assert.ok(!/batchUpdate|INSERT|UPDATE |DELETE|\.run\(|o27\/engine/.test(sp), 'đối chiếu SAN PM chỉ đọc');
+});
+
+
+// ---------- Bản sửa: Q nguyên URL, U Mockup MT, C định dạng ngày, repair, Mockup upload chậm ----------
+const ADF = r => `=IFERROR(IMAGE("https://drive.google.com/uc?export=view&id=" & REGEXEXTRACT(U${r}; "[-\\w]{25,}")); "")`;
+test('Chống trùng theo Drive File ID với cả Q dạng "PDF" (cũ) và URL đầy đủ (mới)', async () => {
+  const c = ctxOf(mkSheets());
+  const n = mkOrder(); assert.equal((await E.syncBatch(c, [n.id]))[0].status, 'synced'); // dòng 8: Q = URL đầy đủ
+  const sameLabel = mkOrder({ tracking: '9455', label: db.prepare('SELECT label_url u FROM orders WHERE id = ?').get(n.id).u.replace('/view', '/view?usp=drivesdk') });
+  const oldPdf = mkOrder({ tracking: '9456', label: fakeDriveUrl(901) }); // dòng 3: "PDF" + liên kết native
+  const r = await E.syncBatch(c, [sameLabel.id, oldPdf.id]);
+  assert.deepEqual(r.map(x => x.status), ['duplicate', 'duplicate'], JSON.stringify(r));
+});
+test('Mockup MT: dùng mockup đã upload (bảng mockups) khi orders.mockup_mt trống; không upload lại; không ghi URL không phải Drive', async () => {
+  const c = ctxOf(mkSheets());
+  const a = mkOrder(); const mk = 'https://drive.google.com/file/d/1MOCKUPfromTABLEmockupTABLE0002/view';
+  db.prepare("INSERT INTO mockups(order_id, item_key, position, mockup_front_upload_status, mockup_front_drive_url, mockup_front_drive_file_id, created_at, updated_at) VALUES (?,'tee|m',1,'uploaded',?,?,?,?)").run(a.id, mk, '1MOCKUPfromTABLEmockupTABLE0002', now(), now());
+  const b = mkOrder({ mockup: 'https://di2ponv0v5otw.cloudfront.net/posts/abc.jpg' });
+  const before = db.prepare('SELECT COUNT(*) n FROM mockups').get().n;
+  const r = await E.syncBatch(c, [a.id, b.id]);
+  assert.deepEqual(r.map(x => x.status), ['synced', 'synced']);
+  assert.equal(cellAt(c, 8, 'U').uev.stringValue, mk);
+  assert.equal(cellAt(c, 9, 'U')?.uev, undefined, 'URL tạm từ email → không ghi U');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM mockups').get().n, before, 'không tạo/upload ảnh mới');
+  assert.equal(cellAt(c, 8, 'AD').uev.formulaValue, ADF(8), 'công thức AD giữ nguyên');
+});
+test('Mockup upload chậm: đơn vẫn đồng bộ (Mockup Pending) → upload xong chỉ bổ sung U đúng dòng; không ghi đè U seller đã nhập; không tạo dòng mới', async () => {
+  const c = ctxOf(mkSheets());
+  const a = mkOrder(); const b = mkOrder();
+  const r = await E.syncBatch(c, [a.id, b.id]); assert.deepEqual(r.map(x => x.row), [8, 9]);
+  assert.equal(cellAt(c, 8, 'U')?.uev, undefined); assert.equal(E.statusMap(db, 'demo')[a.id].mockup, 'pending');
+  assert.deepEqual(await E.mockupBackfill(c), [], 'chưa có ảnh → không đọc/ghi');
+  const writes0 = c.sheets.log.length; const snap = snapshot(c);
+  sh(c).cells[`${9 - 1},${colIndex('U')}`] = { uev: { stringValue: 'https://drive.google.com/file/d/1SELLERsellerSELLERseller0003/view' } }; // seller tự nhập U dòng 9
+  const ua = 'https://drive.google.com/file/d/1LATEmockupLATEmockupLATE0004/view', ub = 'https://drive.google.com/file/d/1LATEmockupLATEmockupLATE0005/view';
+  db.prepare('UPDATE orders SET mockup_mt = ? WHERE id = ?').run(ua, a.id); db.prepare('UPDATE orders SET mockup_mt = ? WHERE id = ?').run(ub, b.id);
+  await E.mockupBackfill(c);
+  assert.equal(c.sheets.log.length, writes0 + 1, 'một lần ghi');
+  assert.deepEqual(c.sheets.log.at(-1).map(q => [q.updateCells.range.startRowIndex + 1, q.updateCells.range.startColumnIndex, q.updateCells.fields]), [[8, 20, C.FIELDS.U]], 'chỉ ô U8');
+  assert.equal(cellAt(c, 8, 'U').uev.stringValue, ua); assert.match(cellAt(c, 9, 'U').uev.stringValue, /SELLER/, 'U seller nhập giữ nguyên');
+  for (const [k, v] of Object.entries(snap)) if (k !== `7,${colIndex('U')}`) assert.deepEqual(sh(c).cells[k], k === `8,${colIndex('U')}` ? sh(c).cells[k] : v, `ô ${k} không đổi`);
+  assert.equal(recOf(a.id).status, 'synced'); assert.equal(E.statusMap(db, 'demo')[a.id].mockup, undefined);
+  assert.deepEqual(await E.mockupBackfill(c), [], 'không lặp lại'); assert.equal(c.sheets.log.length, writes0 + 1);
+  assertNoProtected(c);
+});
+test('Repair đơn cũ: xem trước không ghi; xác minh tracking/acc/buyer/File ID; chỉ sửa C (định dạng), Q (URL), U (nếu trống); sao lưu; không đổi trạng thái; không chạm D/H/N/AD/AE', async () => {
+  const c = ctxOf(mkSheets());
+  const xs = [mkOrder({ mockup: 'https://drive.google.com/file/d/1REPAIRmockupREPAIRmockup0006/view' }), mkOrder({ mockup: 'https://drive.google.com/file/d/1REPAIRmockupREPAIRmockup0007/view' }), mkOrder()];
+  await E.syncBatch(c, xs.map(x => x.id));
+  // Giả lập đúng hiện trạng dòng 1509–1512: Q "PDF" đỏ, C chưa có định dạng ngày, U trống (dòng 9 seller đã nhập U)
+  for (const [i, row] of [8, 9, 10].entries()) {
+    const q = cellAt(c, row, 'Q'); const url = q.fmt.textFormat.link.uri;
+    sh(c).cells[`${row - 1},${colIndex('Q')}`] = { ...q, uev: { stringValue: 'PDF' }, fmt: { textFormat: { link: { uri: url }, bold: true, foregroundColorStyle: { rgbColor: { red: 0.78 } } }, horizontalAlignment: 'CENTER' } };
+    sh(c).cells[`${row - 1},${colIndex('C')}`] = { uev: { numberValue: 46382 } };
+    if (i !== 1) delete sh(c).cells[`${row - 1},${colIndex('U')}`]; else sh(c).cells[`${row - 1},${colIndex('U')}`] = { uev: { stringValue: 'seller-u' } };
+  }
+  db.prepare("UPDATE orders SET acc_name = 'KHAC' WHERE id = ?").run(xs[2].id); // dòng 10 không còn khớp đơn → không sửa
+  const writes0 = c.sheets.log.length; const snap = snapshot(c);
+  const pv = await E.repairPreview(c);
+  assert.equal(c.sheets.log.length, writes0, 'xem trước không ghi');
+  const byRow = Object.fromEntries(pv.items.map(x => [x.row, x]));
+  assert.equal(byRow[8].verified, true); assert.deepEqual(byRow[8].changes.map(x => x.letter), ['C', 'Q', 'U']);
+  assert.equal(byRow[8].changes[1].old, 'PDF'); assert.match(byRow[8].changes[1].next, /^https:\/\/drive\.google\.com\/file\/d\//);
+  assert.deepEqual(byRow[9].changes.map(x => x.letter), ['C', 'Q'], 'U seller đã nhập → không ghi đè');
+  assert.equal(byRow[10].verified, false); assert.deepEqual(byRow[10].changes, []);
+  const res = await E.repairApply(c, pv.items.map(x => x.orderId));
+  assert.equal(res.ok, true, JSON.stringify(res)); assert.deepEqual(res.items.map(x => x.row), [8, 9]);
+  assert.ok(fs.existsSync(res.backup)); const bk = JSON.parse(fs.readFileSync(res.backup, 'utf8')); assert.equal(bk.items[0].before.Q.userEnteredValue.stringValue, 'PDF');
+  for (const row of [8, 9]) {
+    const q = cellAt(c, row, 'Q'); assert.equal(q.uev.stringValue, q.fmt.textFormat.link.uri); assert.equal(q.fmt.textFormat.bold, false); assert.equal(q.fmt.horizontalAlignment, 'LEFT');
+    assert.deepEqual(cellAt(c, row, 'C').uev, { numberValue: 46382 }, 'giữ giá trị ngày'); assert.equal(cellAt(c, row, 'C').fmt.numberFormat.type, 'DATE');
+  }
+  assert.equal(cellAt(c, 8, 'U').uev.stringValue, 'https://drive.google.com/file/d/1REPAIRmockupREPAIRmockup0006/view'); assert.equal(cellAt(c, 9, 'U').uev.stringValue, 'seller-u');
+  assert.equal(cellAt(c, 10, 'Q').uev.stringValue, 'PDF', 'dòng chưa xác minh không bị sửa');
+  for (const [k, v] of Object.entries(snap)) { const [rr, cc] = k.split(',').map(Number); if (!([7, 8].includes(rr) && [2, 16, 20].includes(cc))) assert.deepEqual(sh(c).cells[k], v, `ô ${k} không đổi`); }
+  for (const L of ['D', 'H', 'N', 'AD', 'AE']) assert.deepEqual(cellAt(c, 8, L), snap[`7,${colIndex(L)}`], `${L} không đổi`);
+  assert.equal(cellAt(c, 8, 'D').uev.stringValue, 'FDx', 'Team FDx không đổi');
+  for (const x of xs) assert.equal(recOf(x.id).status, 'synced', 'không đổi trạng thái đồng bộ');
+  assert.equal(sh(c).rowCount, fakeT12().sheets[0].rowCount, 'không thêm dòng');
+  const again = await E.repairPreview(c); assert.deepEqual(again.items.filter(x => x.verified).flatMap(x => x.changes), [], 'sửa xong → không còn gì để sửa');
+  assertNoProtected(c);
+});
+
+test('Repair: điền Earning (L) cho dòng đã đồng bộ khi ô trống và tài khoản có quyền; giữ nguyên L đã có; vùng khoá → không ghi', async () => {
+  const c = ctxOf(mkSheets()); // I:L khoá
+  const a = mkOrder({ earning: 18.4 }), b = mkOrder({ earning: 22 });
+  await E.syncBatch(c, [a.id, b.id]);
+  const mine = pv => pv.items.filter(x => [a.id, b.id].includes(x.orderId));
+  assert.deepEqual(mine(await E.repairPreview(c)).flatMap(x => x.changes.map(ch => ch.letter)), [], 'L khoá → không đề xuất');
+  sh(c).protectedRanges.forEach(p => { p.warningOnly = true; }); E.invalidate(); // chủ Sheet cấp quyền
+  sh(c).cells[`${9 - 1},${colIndex('L')}`] = { uev: { numberValue: 99 } }; // seller đã nhập L dòng 9
+  const pv = await E.repairPreview(c);
+  assert.deepEqual(mine(pv).map(x => [x.row, x.changes.map(ch => ch.letter + '=' + ch.next).join()]), [[8, 'L=18.4'], [9, '']]);
+  const writes0 = c.sheets.log.length; const snap = snapshot(c);
+  const res = await E.repairApply(c, [a.id, b.id]);
+  assert.equal(res.ok, true); assert.equal(c.sheets.log.length, writes0 + 1);
+  assert.deepEqual(cellAt(c, 8, 'L').uev, { numberValue: 18.4 }); assert.deepEqual(cellAt(c, 9, 'L').uev, { numberValue: 99 }, 'L seller nhập giữ nguyên');
+  for (const [k, v] of Object.entries(snap)) if (k !== `7,${colIndex('L')}`) assert.deepEqual(sh(c).cells[k], v, `ô ${k} không đổi`);
+  assert.equal(recOf(a.id).status, 'synced'); assertNoProtected(c);
+});
+
+test('Đối chiếu Sheet: đơn đã có trên T12 (seller dán tay) → "Đã đồng bộ" (origin sheet), không ghi Sheet; repair bỏ qua dòng seller', async () => {
+  const c = ctxOf(mkSheets());
+  const onSheet = mkOrder({ tracking: '9400000000000000000901' }); // dòng 3 lịch sử
+  const byLabel = mkOrder({ tracking: '9466', label: fakeDriveUrl(902) }); // Q dòng 4 (công thức HYPERLINK)
+  const fresh = mkOrder({ tracking: '9467' });
+  const w0 = c.sheets.log.length;
+  const r = await E.reconcileFromSheet(c, { force: true });
+  assert.equal(c.sheets.log.length, w0, 'không ghi Sheet');
+  assert.ok(r.some(x => x.orderId === onSheet.id && x.row === 3) && r.some(x => x.orderId === byLabel.id && x.row === 4));
+  assert.equal(recOf(onSheet.id).status, 'synced'); assert.equal(recOf(onSheet.id).origin, 'sheet'); assert.equal(recOf(fresh.id), undefined, 'đơn chưa có trên Sheet giữ nguyên');
+  assert.ok(!(await E.repairPreview(c)).items.some(x => x.orderId === onSheet.id), 'repair không đụng dòng seller');
+  E.enqueue(db, 'demo', [onSheet.id]); assert.equal(recOf(onSheet.id).status, 'synced', 'không đưa lại vào hàng chờ');
 });

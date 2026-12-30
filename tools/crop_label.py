@@ -149,16 +149,29 @@ def read_barcodes(tool, pdf_doc, tmpdir, tag):
 def tracking_from_payloads(codes):
     """USPS IMpb (GS1-128): '420'+ZIP(5/9)+[FNC1]+tracking(20–22 số, bắt đầu 92–95). UPS: 1Z…"""
     for c in codes or []:
-        p = re.sub(r"[\x1d\s]", "", c["payload"])
+        raw = c["payload"] or ""
+        p = re.sub(r"[\x1d\s]", "", raw)
         m = re.search(r"1Z[0-9A-Z]{16}", p)
         if m:
             return m.group(0)
+        # GS1: '420'+ZIP ␝ tracking — ký tự phân cách (FNC1/GS) cho biết CHÍNH XÁC chỗ tracking bắt đầu
+        if "\x1d" in raw:
+            head, _, tail = raw.partition("\x1d")
+            t = re.sub(r"\D", "", tail)
+            if re.sub(r"\D", "", head).startswith("420") and re.fullmatch(r"9[2-5]\d{18,24}", t):
+                return t
         digits = re.sub(r"\D", "", p)
         if digits.startswith("420"):
-            for zip_len in (5, 9):
-                rest = digits[3 + zip_len:]
-                if re.fullmatch(r"9[2-5]\d{18,24}", rest):
-                    return rest
+            # Không có ký tự phân cách: ZIP 5 hoặc 9 số. ZIP+4 có 4 số cuối bắt đầu 92–95 (vd. 80117-9351) dễ bị
+            # nhận nhầm khi thử ZIP 5 trước → ưu tiên tracking đúng chuẩn 22 số, rồi 20 số
+            cands = [digits[3 + z:] for z in (5, 9)]
+            cands = [x for x in cands if re.fullmatch(r"9[2-5]\d{18,24}", x)]
+            for n in (22, 20):
+                for x in cands:
+                    if len(x) == n:
+                        return x
+            if cands:
+                return min(cands, key=len)
         if re.fullmatch(r"9[2-5]\d{18,24}", digits):
             return digits
     return ""

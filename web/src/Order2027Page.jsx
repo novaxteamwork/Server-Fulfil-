@@ -1,4 +1,4 @@
-// Trang "Order 2027": bảng theo mẫu SAN PM (A:AG) + đồng bộ một chiều lên Google Sheets.
+// Trang "Order 2027": bảng theo mẫu SAN PM (A:AM) + đồng bộ một chiều lên Google Sheets.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import Grid, { Thumb } from './Grid.jsx';
@@ -10,21 +10,22 @@ import { fmtDateBy, parseDateBy, humanPattern } from '../../server/o27/fmt.js';
 const PREF_KEY = 'pod.o27.prefs.v1';
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch { return {}; } };
 const EMPTY_F = { from: '', to: '', team: '', seller: '', acc: '', status: '', printer: '', sync: '', q: '' };
-// key nội bộ theo vị trí cột A..AG (khớp server/o27/template.js)
+// key nội bộ theo vị trí cột A..AM (khớp server/o27/template.js — bố cục SAN PM 28/12/2026, Tracking ở AK)
 const KEYS = ['month', 'date', 'team', 'seller', 'acc_name', 'id_pm', 'buyer_id', 'id_order', 'loai_ao', 'size', 'so_mat', 'color', 'qty', 'earning', 'base_cost', 'handle_fee',
-  'phi_phat_sinh', 'total_cost', 'roi', 'trang_thai', 'cong_nghe', 'nha_in', 'key', 'ma_code', 'label', 'design_mt', 'design_ms', 'mockup_mt', 'mockup_ms', 'image_mt', 'image_ms', 'variant', 'tracking'];
-const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG'];
+  'phi_phat_sinh', 'total_cost', 'roi', 'trang_thai', 'cong_nghe', 'nha_in', 'key', 'ma_code', 'label', 'design_mt', 'design_ms', 'mockup_mt', 'mockup_ms', 'image_mt', 'image_ms', 'sleeve_left', 'sleeve_right', 'special_design', 'variant', 'seller_note_ff', 'tracking', 'id_pressify', 'base_code_ff'];
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ', 'AK', 'AL', 'AM'];
 const AUTO = new Set(['id_order', 'base_cost', 'handle_fee', 'total_cost', 'roi', 'key', 'ma_code']);
+const SHEET_ONLY = new Set(['sleeve_left', 'sleeve_right', 'special_design', 'seller_note_ff', 'id_pressify', 'base_code_ff']); // người bán điền trên SAN PM
 const DROPDOWN = new Set(['C', 'D', 'I', 'J', 'K', 'L', 'T', 'U', 'V']);
 const IMG = new Set(['design_mt', 'design_ms', 'mockup_mt', 'mockup_ms', 'image_mt', 'image_ms']);
-const DEFAULT_W = { A: 52, B: 92, C: 104, D: 80, E: 78, F: 200, G: 128, H: 92, I: 104, J: 56, K: 58, L: 90, M: 62, N: 76, O: 80, P: 78, Q: 82, R: 82, S: 70, T: 96, U: 116, V: 104, W: 92, X: 150, Y: 70, Z: 110, AA: 110, AB: 110, AC: 110, AD: 110, AE: 110, AF: 120, AG: 200 };
+const DEFAULT_W = { A: 52, B: 92, C: 104, D: 80, E: 78, F: 200, G: 128, H: 92, I: 104, J: 56, K: 58, L: 90, M: 62, N: 76, O: 80, P: 78, Q: 82, R: 82, S: 70, T: 96, U: 116, V: 104, W: 92, X: 150, Y: 70, Z: 110, AA: 110, AB: 110, AC: 110, AD: 110, AE: 110, AF: 100, AG: 100, AH: 110, AI: 120, AJ: 160, AK: 200, AL: 110, AM: 110 };
 const VIEWS = [
   { id: 'all', name: 'Tất cả', letters: LETTERS },
-  { id: 'info', name: 'Thông tin đơn', letters: ['B', 'C', 'D', 'E', 'F', 'G', 'N', 'T', 'Y', 'AG'] },
-  { id: 'product', name: 'Sản phẩm', letters: ['E', 'G', 'I', 'J', 'K', 'L', 'M', 'Q', 'T', 'U', 'V', 'AF'] },
+  { id: 'info', name: 'Thông tin đơn', letters: ['B', 'C', 'D', 'E', 'F', 'G', 'N', 'T', 'Y', 'AK'] },
+  { id: 'product', name: 'Sản phẩm', letters: ['E', 'G', 'I', 'J', 'K', 'L', 'M', 'Q', 'T', 'U', 'V', 'AI'] },
   { id: 'cost', name: 'Chi phí', letters: ['A', 'B', 'E', 'G', 'N', 'O', 'P', 'Q', 'R', 'S', 'V', 'X'] },
-  { id: 'design', name: 'Design', letters: ['E', 'G', 'I', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF'] },
-  { id: 'sync', name: 'Đồng bộ', letters: ['B', 'E', 'F', 'G', 'Y', 'AG'] },
+  { id: 'design', name: 'Design', letters: ['E', 'G', 'I', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI'] },
+  { id: 'sync', name: 'Đồng bộ', letters: ['B', 'E', 'F', 'G', 'Y', 'AK'] },
 ];
 const SYNC_COLOR = { 'Chưa đồng bộ': '#9ca3af', 'Chờ đồng bộ': '#3b82f6', 'Đã đồng bộ': '#16a34a', 'Lỗi đồng bộ': '#dc2626', 'Trùng đơn': '#7c3aed', 'Cần kiểm tra': '#f59e0b', 'Label cập nhật': '#ea580c' };
 let DATE_PATTERN = 'dd/mm/yyyy'; // theo định dạng cột B của SAN PM (cập nhật khi đọc mẫu)
@@ -36,7 +37,7 @@ function buildColumns(tpl) {
   return LETTERS.map((L, i) => {
     const t = tpl.columns[i] || {}; const key = KEYS[i];
     const hasDd = DROPDOWN.has(L) && t.validation?.values?.length;
-    const kind = prot.has(L) || AUTO.has(key) || (t.formula && !['month'].includes(key) && !AUTO.has(key) && key !== 'month') ? 'auto'
+    const kind = prot.has(L) || AUTO.has(key) || SHEET_ONLY.has(key) || (t.formula && !['month'].includes(key) && !AUTO.has(key) && key !== 'month') ? 'auto'
       : key === 'month' ? 'computed' : key === 'date' ? 'date' : key === 'label' ? 'label' : key === 'tracking' ? 'tracking' : key === 'id_pm' ? 'idpm'
         : ['qty'].includes(key) ? 'int' : ['earning', 'phi_phat_sinh'].includes(key) ? 'currency' : hasDd ? 'select' : IMG.has(key) ? 'img' : 'text';
     const h = t.headerFormat || {};
@@ -44,7 +45,7 @@ function buildColumns(tpl) {
       fontWeight: h.bold ? 700 : undefined, fontStyle: h.italic ? 'italic' : undefined, textAlign: h.hAlign ? h.hAlign.toLowerCase() : undefined, whiteSpace: h.wrap === 'WRAP' || !h.wrap ? 'normal' : 'nowrap' };
     const cf = t.cellFormat || {};
     const tdStyle = cf.hAlign ? { textAlign: cf.hAlign.toLowerCase() } : undefined;
-    return { key, letter: L, title: t.header || key, kind, placeholder: key === 'date' ? humanPattern(DATE_PATTERN) : undefined, width: L === 'Y' ? Math.max(t.width || 0, 165) : (L === 'F' || L === 'AG') ? Math.max(t.width || 0, 216) : (t.width || DEFAULT_W[L]), hiddenInSheet: !!t.hidden, optionKey: hasDd ? L : null, strict: hasDd ? t.validation.strict !== false : false,
+    return { key, letter: L, title: t.header || key, kind, placeholder: key === 'date' ? humanPattern(DATE_PATTERN) : undefined, width: L === 'Y' ? Math.max(t.width || 0, 165) : (L === 'F' || L === 'AK') ? Math.max(t.width || 0, 216) : (t.width || DEFAULT_W[L]), hiddenInSheet: !!t.hidden, optionKey: hasDd ? L : null, strict: hasDd ? t.validation.strict !== false : false,
       required: /\(\*\)/.test(t.header || ''), formula: t.formula, thStyle, tdStyle, numberFormat: cf.numberFormat };
   });
 }
@@ -81,7 +82,12 @@ function condStyle(rules, letterIdx, value) {
   return null;
 }
 
-export default function Order2027Page({ state: appState, refreshState, notify }) {
+// Trang dùng chung cho mọi Team: không có team (hoặc NovaX) = Order 2027 cũ; team=<id> = SAN PM riêng của Team đó
+let TEAMQ = '';
+const T = p => (TEAMQ ? p + (p.includes('?') ? '&' : '?') + 'team=' + TEAMQ : p);
+export default function Order2027Page({ state: appState, refreshState, notify, team = null, go }) {
+  TEAMQ = team ? String(team) : '';
+  const BASE = team ? `/orders-team/${team}` : '/orders-2027';
   const [tab, setTab] = useState(() => (location.hash === '#cau-hinh' ? 'config' : 'table'));
   const [st, setSt] = useState(null);
   const [rows, setRows] = useState([]);
@@ -95,8 +101,8 @@ export default function Order2027Page({ state: appState, refreshState, notify })
   const setPref = (k, v) => setPrefs(p => ({ ...p, [k]: typeof v === 'function' ? v(p[k]) : v }));
   const f = { ...EMPTY_F, ...prefs.filters }; const setF = (k, v) => setPref('filters', x => ({ ...EMPTY_F, ...x, [k]: v }));
 
-  const loadState = useCallback(() => api.get('/api/o27/state').then(setSt).catch(e => notify(e.message, 'error')), []); // eslint-disable-line
-  const loadRows = useCallback(() => api.get('/api/o27/rows').then(r => { setRows(r.rows); setMerge(r.merge); }).catch(e => notify(e.message, 'error')), []); // eslint-disable-line
+  const loadState = useCallback(() => api.get(T('/api/o27/state')).then(setSt).catch(e => notify(e.message, 'error')), []); // eslint-disable-line
+  const loadRows = useCallback(() => api.get(T('/api/o27/rows')).then(r => { setRows(r.rows); setMerge(r.merge); }).catch(e => notify(e.message, 'error')), []); // eslint-disable-line
   const reload = useCallback(() => Promise.all([loadState(), loadRows()]), [loadState, loadRows]);
   useEffect(() => { reload(); }, [reload, appState.mode]);
   const queueBusy = (st?.stats?.pending || 0) > 0 || (st?.stats?.mockups?.pending || 0) > 0;
@@ -162,7 +168,7 @@ export default function Order2027Page({ state: appState, refreshState, notify })
     if (!meta.isUndo) { undoStack.current.push(undo); if (undoStack.current.length > 100) undoStack.current.shift(); }
     setSaving(s => ({ ...s, pending: s.pending + 1, error: null }));
     const toIso = u => ('date' in u.changes ? { ...u, changes: { ...u.changes, date: parseDateBy(u.changes.date, DATE_PATTERN) || '' } } : u);
-    try { applyRows(await api.post('/api/o27/rows/bulk', { updates: updates.map(toIso) })); setSaving(s => ({ pending: s.pending - 1, last: new Date(), error: null })); }
+    try { applyRows(await api.post(T('/api/o27/rows/bulk'), { updates: updates.map(toIso) })); setSaving(s => ({ pending: s.pending - 1, last: new Date(), error: null })); }
     catch (e) { if (!meta.isUndo) undoStack.current.pop(); setSaving(s => ({ ...s, pending: s.pending - 1, error: e.message })); notify('Lỗi lưu: ' + e.message, 'error'); }
   }, [byId]); // eslint-disable-line
   const undo = useCallback(() => { const last = undoStack.current.pop(); if (!last) return notify('Không có thao tác để hoàn tác', 'warn'); commit(last.map(u => ({ id: u.id, changes: u.before })), { isUndo: true }); notify(`Đã hoàn tác ${last.length} dòng`); }, [commit]); // eslint-disable-line
@@ -209,39 +215,41 @@ export default function Order2027Page({ state: appState, refreshState, notify })
     if (!ids.length) return notify('Chọn đơn (bấm cột Đồng bộ ở đầu dòng) để đồng bộ', 'warn');
     setModal({ type: 'preview', ids });
   };
-  const addItem = async () => { const ids = selOrders(); if (ids.length !== 1) return notify('Chọn đúng một đơn để thêm dòng sản phẩm', 'warn'); try { const r = await api.post('/api/o27/items', { orderId: ids[0] }); applyRows(r.rows); notify('Đã thêm dòng sản phẩm'); } catch (e) { notify(e.message, 'error'); } };
-  const delItems = async () => { const sel = selRows(); if (!sel.length) return notify('Chọn dòng sản phẩm cần xoá', 'warn'); if (!confirm(`Xoá ${sel.length} dòng sản phẩm (chỉ dòng chưa đồng bộ)?`)) return; for (const r of sel) { try { await api.post(`/api/o27/items/${r.id}/delete`); } catch (e) { notify(`Dòng STT ${r.stt}.${r.pos}: ${e.message}`, 'error'); } } setRowSel(new Set()); loadRows(); };
-  const openRow = async () => { const ids = selOrders(); if (ids.length !== 1) return notify('Chọn một đơn đã đồng bộ', 'warn'); try { const r = await api.get(`/api/o27/orders/${ids[0]}/locate`); if (!r.found) return notify(r.message, 'warn'); if (r.moved) notify(`Dòng đã thay đổi vị trí — hiện ở dòng ${r.rows.join(', ')}`, 'warn'); window.open(r.url, '_blank', 'noopener'); } catch (e) { notify(e.message, 'error'); } };
+  const addItem = async () => { const ids = selOrders(); if (ids.length !== 1) return notify('Chọn đúng một đơn để thêm dòng sản phẩm', 'warn'); try { const r = await api.post(T('/api/o27/items'), { orderId: ids[0] }); applyRows(r.rows); notify('Đã thêm dòng sản phẩm'); } catch (e) { notify(e.message, 'error'); } };
+  const delItems = async () => { const sel = selRows(); if (!sel.length) return notify('Chọn dòng sản phẩm cần xoá', 'warn'); if (!confirm(`Xoá ${sel.length} dòng sản phẩm (chỉ dòng chưa đồng bộ)?`)) return; for (const r of sel) { try { await api.post(T(`/api/o27/items/${r.id}/delete`)); } catch (e) { notify(`Dòng STT ${r.stt}.${r.pos}: ${e.message}`, 'error'); } } setRowSel(new Set()); loadRows(); };
+  const openRow = async () => { const ids = selOrders(); if (ids.length !== 1) return notify('Chọn một đơn đã đồng bộ', 'warn'); try { const r = await api.get(T(`/api/o27/orders/${ids[0]}/locate`)); if (!r.found) return notify(r.message, 'warn'); if (r.moved) notify(`Dòng đã thay đổi vị trí — hiện ở dòng ${r.rows.join(', ')}`, 'warn'); window.open(r.url, '_blank', 'noopener'); } catch (e) { notify(e.message, 'error'); } };
   const labelUpdate = () => { const ids = selOrders(); if (ids.length !== 1) return notify('Chọn một đơn có trạng thái "Label cập nhật"', 'warn'); setModal({ type: 'label', id: ids[0] }); };
   const backfillMockup = async () => {
     const ids = selOrders(); if (!ids.length) return notify('Chọn các đơn cần bổ sung Mockup MT (bấm ô cột "Đồng bộ" đầu dòng)', 'warn');
     try {
-      const r = await api.post('/api/o27/mockups/backfill', { orderIds: ids });
+      const r = await api.post(T('/api/o27/mockups/backfill'), { orderIds: ids });
       const why = r.skipped.length ? ` · bỏ qua ${r.skipped.length}: ${[...new Set(r.skipped.map(x => x.reason))].join('; ')}` : '';
       notify(r.queued ? `Đang bổ sung Mockup MT cho ${r.queued} đơn (chạy nền)${why}` : `Không có đơn cần bổ sung${why}`, r.queued ? 'ok' : 'warn'); reload();
     } catch (e) { notify(e.message, 'error'); }
   };
-  const retryFailed = async () => { try { const r = await api.post('/api/o27/retry-failed'); notify(r.queued ? `Đã đưa ${r.queued} đơn lỗi vào hàng chờ đồng bộ lại` : 'Không có đơn lỗi'); reload(); } catch (e) { notify(e.message, 'error'); } };
-  const copySel = async () => { const sel = selRows().length ? selRows() : shown; await copyText(toTSV(sel.map(r => cols.map(c => textOf(r, c))))); notify(`Đã sao chép ${sel.length} dòng (A:AG)`); };
+  const retryFailed = async () => { try { const r = await api.post(T('/api/o27/retry-failed')); notify(r.queued ? `Đã đưa ${r.queued} đơn lỗi vào hàng chờ đồng bộ lại` : 'Không có đơn lỗi'); reload(); } catch (e) { notify(e.message, 'error'); } };
+  const copySel = async () => { const sel = selRows().length ? selRows() : shown; await copyText(toTSV(sel.map(r => cols.map(c => textOf(r, c))))); notify(`Đã sao chép ${sel.length} dòng (A:AM)`); };
   const savingText = saving.pending ? 'Đang lưu…' : saving.error ? '⚠ Lỗi lưu' : saving.last ? `✓ Đã lưu ${saving.last.toLocaleTimeString('vi-VN')}` : '✓ Tự động lưu';
 
-  if (!st) return <div className="loading">Đang tải Order 2027…</div>;
-  const cfg = st.cfg;
-  const banner = !st.google.connected ? 'Chưa kết nối Google — vào Settings → Kết nối Google.'
+  if (!st) return <div className="loading">Đang tải…</div>;
+  const cfg = st.cfg; const tm = st.team;
+  const banner = team && tm && !tm.ready ? `Team ${tm.name}: chưa Test Connection Google Sheets — dữ liệu chỉ lưu cục bộ, chưa ghi lên SAN PM của Team.`
+    : team && tm && !tm.dest_active ? `Team ${tm.name}: chưa xác nhận nơi ghi — vào tab Cấu hình để xác nhận.`
+    : !st.google.connected ? 'Chưa kết nối Google — vào Settings → Kết nối Google.'
     : !st.google.sheetsScope ? 'Tài khoản Google chưa cấp quyền Google Sheets. Vào Settings → "Kết nối lại Google" (thông tin OAuth được giữ nguyên).'
-      : tpl.source === 'spec' ? 'Chưa đọc mẫu SAN PM — đang hiển thị theo cấu trúc đặc tả. Vào "Cấu hình Order 2027" → "Đọc mẫu SAN PM".'
+      : tpl.source === 'spec' ? 'Chưa đọc mẫu SAN PM — đang hiển thị theo cấu trúc đặc tả. Vào tab Cấu hình → "Đọc mẫu SAN PM".'
         : cfg.paused ? 'Đồng bộ tạm dừng: ' + cfg.paused
           : st.stats.pending > 0 ? queueText(st.stats) : null;
 
   return (
     <div className="orders o27">
       <div className="subtabs">
-        <button className={'tab' + (tab === 'table' ? ' on' : '')} onClick={() => { setTab('table'); history.replaceState(null, '', '/orders-2027'); }}>Bảng đơn</button>
-        <button className={'tab' + (tab === 'config' ? ' on' : '')} onClick={() => { setTab('config'); history.replaceState(null, '', '/orders-2027#cau-hinh'); }} data-testid="o27-config-tab">Cấu hình Order 2027</button>
-        <span className="muted small">Nơi ghi: <b>{tpl.spreadsheet?.title || cfg.spreadsheet_id}</b> → <b>{cfg.sheet_name}</b> (GID {cfg.gid}) · {appState.mode === 'demo' ? 'DEMO: bảng giả lập' : cfg.auto_sync ? 'Tự động đồng bộ: BẬT' : 'Tự động đồng bộ: TẮT'}</span>
+        <button className={'tab' + (tab === 'table' ? ' on' : '')} onClick={() => { setTab('table'); history.replaceState(null, '', BASE); }}>Bảng đơn</button>
+        <button className={'tab' + (tab === 'config' ? ' on' : '')} onClick={() => { setTab('config'); history.replaceState(null, '', BASE + '#cau-hinh'); }} data-testid="o27-config-tab">{team ? `Cấu hình Team ${st.team?.name || ''}` : 'Cấu hình Order 2027 · NovaX'}</button>
+        <span className="muted small">Nơi ghi: <b>{team ? (tm?.check?.title || `file của Team ${tm?.name || ''} (${(cfg.spreadsheet_id || '').slice(0, 10)}…)`) : (tpl.spreadsheet?.title || cfg.spreadsheet_id)}</b> → <b>{cfg.sheet_name}</b> (GID {cfg.gid}) · {appState.mode === 'demo' ? 'DEMO: bảng giả lập' : cfg.auto_sync ? 'Tự động đồng bộ: BẬT' : 'Tự động đồng bộ: TẮT'}</span>
       </div>
       {banner && <div className="o27-banner" data-testid="o27-banner">{banner}</div>}
-      {tab === 'config' ? <O27Config st={st} reload={reload} notify={notify} openPreview={ids => setModal({ type: 'preview', ids })} rows={rows} selected={selOrders()} mode={appState.mode} /> : <>
+      {tab === 'config' && team ? <TeamConfig st={st} reload={reload} notify={notify} go={go} /> : tab === 'config' ? <O27Config st={st} reload={reload} notify={notify} openPreview={ids => setModal({ type: 'preview', ids })} rows={rows} selected={selOrders()} mode={appState.mode} /> : <>
         <div className="toolbar">
           <div className="summary" data-testid="o27-summary">
             <span>Tổng đơn <b>{counts.total}</b></span>
@@ -278,7 +286,7 @@ export default function Order2027Page({ state: appState, refreshState, notify })
           <button className="sm" onClick={labelUpdate}>Cập nhật Label & Tracking</button>
           <button className="sm" onClick={backfillMockup} data-testid="o27-mockup-backfill" title="Chọn các đơn chưa có Mockup MT: lấy ảnh sản phẩm từ email gốc → Google Drive → chỉ điền cột AB còn trống">Bổ sung Mockup MT{rowSel.size ? ` (${selOrders().length})` : ''}</button>
           <button className="sm" onClick={retryFailed}>Đồng bộ lại đơn lỗi</button>
-          <button className="sm" onClick={copySel}>Sao chép A:AG</button>
+          <button className="sm" onClick={copySel}>Sao chép A:AM</button>
           <button className="sm" onClick={undo}>↺ Hoàn tác</button>
           {rowSel.size > 0 && <span className="muted small">Đã chọn {rowSel.size} dòng · {selOrders().length} đơn</span>}
           {merge.length > 0 && <span className="warn-cell small" title="RULE 1: cùng loại/size/màu/số mặt nên gộp một dòng và cộng số lượng">⚠ {merge.length} đơn có dòng nên gộp</span>}
@@ -342,15 +350,15 @@ function orderProgress(rows, ids) {
 
 function PreviewModal({ ids, cfg, mode, onClose, notify, onDone }) {
   const [p, setP] = useState(null); const [busy, setBusy] = useState(false); const [res, setRes] = useState(null); const [conf, setConf] = useState(cfg);
-  const load = () => api.post('/api/o27/preview', { orderIds: ids }).then(setP).catch(e => notify(e.message, 'error'));
+  const load = () => api.post(T('/api/o27/preview'), { orderIds: ids }).then(setP).catch(e => notify(e.message, 'error'));
   useEffect(() => { load(); }, []); // eslint-disable-line
   const confirmed = conf.confirmed_at && conf.confirmed_dest === `${conf.spreadsheet_id}:${conf.gid}`;
-  const doConfirm = async () => { try { setConf(await api.post('/api/o27/confirm', { spreadsheetId: p.destination.spreadsheetId, gid: p.destination.gid })); notify('Đã xác nhận nơi ghi'); } catch (e) { notify(e.message, 'error'); } };
+  const doConfirm = async () => { try { setConf(await api.post(T('/api/o27/confirm'), { spreadsheetId: p.destination.spreadsheetId, gid: p.destination.gid })); notify('Đã xác nhận nơi ghi'); } catch (e) { notify(e.message, 'error'); } };
   // Đưa vào hàng chờ → theo dõi tiến độ từng đơn cho tới khi xong
   const [queued, setQueued] = useState(null);
   const doSync = async () => {
     setBusy(true);
-    try { const r = await api.post('/api/o27/sync', { orderIds: syncIds }); setQueued(syncIds); setRes(syncIds.map(id => ({ orderId: id, status: 'pending', message: 'Chờ đồng bộ…' }))); notify(`Đã đưa ${r.queued} đơn vào hàng chờ đồng bộ`); }
+    try { const r = await api.post(T('/api/o27/sync'), { orderIds: syncIds }); setQueued(syncIds); setRes(syncIds.map(id => ({ orderId: id, status: 'pending', message: 'Chờ đồng bộ…' }))); notify(`Đã đưa ${r.queued} đơn vào hàng chờ đồng bộ`); }
     catch (e) { notify(e.message, 'error'); setBusy(false); }
   };
   useEffect(() => {
@@ -358,7 +366,7 @@ function PreviewModal({ ids, cfg, mode, onClose, notify, onDone }) {
     let stop = false;
     const tick = async () => {
       try {
-        const r = await api.get('/api/o27/rows'); if (stop) return;
+        const r = await api.get(T('/api/o27/rows')); if (stop) return;
         const prog = orderProgress(r.rows, queued); setRes(prog);
         if (prog.every(x => x.status !== 'pending')) {
           stop = true; setBusy(false); onDone();
@@ -411,8 +419,8 @@ function PreviewModal({ ids, cfg, mode, onClose, notify, onDone }) {
 
 function LabelUpdateModal({ id, onClose, notify, onDone }) {
   const [p, setP] = useState(null); const [busy, setBusy] = useState(false);
-  useEffect(() => { api.get(`/api/o27/orders/${id}/label-update`).then(setP).catch(e => { notify(e.message, 'error'); onClose(); }); }, [id]); // eslint-disable-line
-  const apply = async () => { if (!confirm('Cập nhật các ô trên SAN PM như đã xem trước?')) return; setBusy(true); try { const r = await api.post(`/api/o27/orders/${id}/label-update`, { confirm: true }); notify(`Đã cập nhật ${r.cells.join(', ')} ở dòng ${r.rows.join(', ')}`); onDone(); } catch (e) { notify(e.message, 'error'); } finally { setBusy(false); } };
+  useEffect(() => { api.get(T(`/api/o27/orders/${id}/label-update`)).then(setP).catch(e => { notify(e.message, 'error'); onClose(); }); }, [id]); // eslint-disable-line
+  const apply = async () => { if (!confirm('Cập nhật các ô trên SAN PM như đã xem trước?')) return; setBusy(true); try { const r = await api.post(T(`/api/o27/orders/${id}/label-update`), { confirm: true }); notify(`Đã cập nhật ${r.cells.join(', ')} ở dòng ${r.rows.join(', ')}`); onDone(); } catch (e) { notify(e.message, 'error'); } finally { setBusy(false); } };
   return (
     <Modal title="Đơn hàng đã có label mới — Cập nhật Label & Tracking" onClose={onClose} width={760} testid="o27-label"
       footer={<><button onClick={onClose}>Huỷ</button><button className="primary" disabled={!p?.canApply || busy} onClick={apply}>Cập nhật Label & Tracking</button></>}>
@@ -460,10 +468,10 @@ function O27Config({ st, reload, notify, openPreview, rows, selected, mode }) {
   const [test, setTest] = useState(null); const [busy, setBusy] = useState(''); const [rules, setRules] = useState(null); const [showLog, setShowLog] = useState(false);
   useEffect(() => { setForm({ spreadsheet: cfg.spreadsheet_id, sheet_name: cfg.sheet_name, gid: cfg.gid, new_only: cfg.new_only, date_fallback: cfg.date_fallback, f_source: cfg.f_source, default_qty: cfg.default_qty ?? '' }); }, [cfg.spreadsheet_id, cfg.sheet_name, cfg.gid]); // eslint-disable-line
   const run = async (name, fn) => { setBusy(name); try { await fn(); } catch (e) { notify(e.message, 'error'); } finally { setBusy(''); } };
-  const save = () => run('save', async () => { await api.post('/api/o27/settings', form); notify('Đã lưu cấu hình Order 2027'); reload(); });
-  const toggleAuto = v => run('auto', async () => { await api.post('/api/o27/settings', { auto_sync: v }); notify(v ? 'Đã BẬT tự động đồng bộ đơn mới' : 'Đã TẮT tự động đồng bộ'); reload(); });
-  const refreshTpl = () => run('tpl', async () => { const r = await api.post('/api/o27/template/refresh'); notify(`Đã đọc mẫu SAN PM (${r.version}) — không thay đổi đơn hay Google Sheets`); reload(); });
-  const testConn = () => run('test', async () => setTest(await api.post('/api/o27/test')));
+  const save = () => run('save', async () => { await api.post(T('/api/o27/settings'), form); notify('Đã lưu cấu hình Order 2027'); reload(); });
+  const toggleAuto = v => run('auto', async () => { await api.post(T('/api/o27/settings'), { auto_sync: v }); notify(v ? 'Đã BẬT tự động đồng bộ đơn mới' : 'Đã TẮT tự động đồng bộ'); reload(); });
+  const refreshTpl = () => run('tpl', async () => { const r = await api.post(T('/api/o27/template/refresh')); notify(`Đã đọc mẫu SAN PM (${r.version}) — không thay đổi đơn hay Google Sheets`); reload(); });
+  const testConn = () => run('test', async () => setTest(await api.post(T('/api/o27/test'))));
   const preview = () => { const ids = selected.length ? selected : [...new Set(rows.filter(r => !r.sync.status).sort((a, b) => b.order_id - a.order_id).map(r => r.order_id))].slice(0, 3); if (!ids.length) return notify('Không có đơn nào để xem trước', 'warn'); openPreview(ids); };
   const confirmed = cfg.confirmed_at && cfg.confirmed_dest === `${cfg.spreadsheet_id}:${cfg.gid}`;
   const S = st.stats;
@@ -488,16 +496,16 @@ function O27Config({ st, reload, notify, openPreview, rows, selected, mode }) {
           <Item k="Đã đồng bộ / Chờ / Lỗi / Cần kiểm tra">{S.synced} / {S.pending} / {S.failed} / {S.review} đơn</Item>
           <Item k="Đơn thiếu thông tin">{S.missing} / {S.orders}</Item>
           <Item k="Lỗi gần nhất">{cfg.last_error || '—'}</Item>
-          {cfg.paused && <Item k="Tạm dừng"><span className="err">{cfg.paused}</span> <button className="sm" onClick={() => run('unpause', async () => { await api.post('/api/o27/settings', { unpause: true }); reload(); })}>Bỏ tạm dừng</button></Item>}
+          {cfg.paused && <Item k="Tạm dừng"><span className="err">{cfg.paused}</span> <button className="sm" onClick={() => run('unpause', async () => { await api.post(T('/api/o27/settings'), { unpause: true }); reload(); })}>Bỏ tạm dừng</button></Item>}
         </dl>
         <div className="row-gap">
           <button onClick={testConn} disabled={!!busy}>{busy === 'test' ? 'Đang kiểm tra…' : 'Kiểm tra kết nối'}</button>
           <button onClick={refreshTpl} disabled={!!busy} data-testid="o27-read-template">{busy === 'tpl' ? 'Đang đọc…' : 'Đọc mẫu SAN PM'}</button>
           <button onClick={refreshTpl} disabled={!!busy}>Làm mới dropdown</button>
-          <button onClick={() => run('rules', async () => setRules(await api.get('/api/o27/rules')))}>Xem quy định nhập liệu</button>
+          <button onClick={() => run('rules', async () => setRules(await api.get(T('/api/o27/rules'))))}>Xem quy định nhập liệu</button>
           <button onClick={preview} data-testid="o27-preview-btn">Xem trước dữ liệu</button>
           <button onClick={() => selected.length ? openPreview(selected) : notify('Chọn đơn ở tab Bảng đơn trước', 'warn')}>Đồng bộ đơn đã chọn{selected.length ? ` (${selected.length})` : ''}</button>
-          <button onClick={() => run('retry', async () => { const r = await api.post('/api/o27/retry-failed'); notify(r.queued ? `Đã đưa ${r.queued} đơn lỗi vào hàng chờ` : 'Không có đơn lỗi'); reload(); })}>Đồng bộ lại đơn lỗi</button>
+          <button onClick={() => run('retry', async () => { const r = await api.post(T('/api/o27/retry-failed')); notify(r.queued ? `Đã đưa ${r.queued} đơn lỗi vào hàng chờ` : 'Không có đơn lỗi'); reload(); })}>Đồng bộ lại đơn lỗi</button>
           <button onClick={() => window.open(st.sheetUrl, '_blank', 'noopener')}>Mở Google Sheets</button>
           <button onClick={() => setShowLog(x => !x)}>Lịch sử đồng bộ</button>
         </div>
@@ -522,7 +530,7 @@ function O27Config({ st, reload, notify, openPreview, rows, selected, mode }) {
         <h3>Kết quả đọc mẫu</h3>
         <ul className="small">{(t.findings || []).map(x => <li key={x}>{x}</li>)}</ul>
         <table className="tbl small o27-map"><thead><tr><th>Cột</th><th>Tiêu đề</th><th>Ứng dụng</th><th>Công thức</th><th>Dropdown</th><th>Rộng</th></tr></thead>
-          <tbody>{t.columns.map((c, i) => { const k = KEYS[i]; const role = (t.protectedCols || []).includes(c.letter) ? 'Không ghi (cột được bảo vệ)' : c.formula || AUTO.has(k) ? 'Không ghi (tự tính)' : k === 'month' ? 'Tính từ B' : ['date', 'team', 'seller', 'acc_name', 'id_pm', 'buyer_id', 'earning', 'label', 'tracking'].includes(k) ? 'Tự điền từ nhãn/tài khoản' : 'Người bán nhập (ghi nếu có)';
+          <tbody>{t.columns.map((c, i) => { const k = KEYS[i]; const role = (t.protectedCols || []).includes(c.letter) ? 'Không ghi (cột được bảo vệ)' : SHEET_ONLY.has(k) ? 'Không ghi (người bán điền trên SAN PM)' : c.formula || AUTO.has(k) ? 'Không ghi (tự tính)' : k === 'month' ? 'Tính từ B' : ['date', 'team', 'seller', 'acc_name', 'id_pm', 'buyer_id', 'earning', 'label', 'tracking'].includes(k) ? 'Tự điền từ nhãn/tài khoản' : 'Người bán nhập (ghi nếu có)';
             return <tr key={c.letter}><td className="mono">{c.letter}</td><td>{c.header}</td><td>{role}</td><td className="mono small" title={c.formula?.text}>{c.formula ? `${c.formula.kind}: ${String(c.formula.text).slice(0, 48)}` : ''}</td><td>{c.validation?.values?.length ? `${c.validation.values.length} giá trị${c.validation.source ? ' (' + c.validation.source + ')' : ''}` : ''}</td><td>{c.width || ''}</td></tr>; })}</tbody></table>
       </section>
       {rules && <Modal title="Quy định nhập liệu — RULE ĐIỀN FORM" onClose={() => setRules(null)} width={900}>
@@ -530,4 +538,25 @@ function O27Config({ st, reload, notify, openPreview, rows, selected, mode }) {
       </Modal>}
     </div>
   );
+}
+
+// ---------- Cấu hình nơi ghi của một Team (dùng lại kiểm tra/xác nhận của trang Teams) ----------
+function TeamConfig({ st, reload, notify, go }) {
+  const t = st.team; const cfg = st.cfg; const [busy, setBusy] = useState(''); const [test, setTest] = useState(t.check);
+  const run = async (k, fn) => { setBusy(k); try { await fn(); } catch (e) { notify(e.message, 'error'); } finally { setBusy(''); } };
+  return <div className="o27-config" data-testid="team-config">
+    <h3>Team {t.name} → SAN PM riêng</h3>
+    <p className="small muted">Spreadsheet: <span className="mono">{cfg.spreadsheet_id || '—'}</span> · Worksheet <b>{cfg.sheet_name}</b> (GID {cfg.gid ?? '—'}) · Giá trị cột C: <b>{t.sheet_team_value || t.name}</b></p>
+    {st.sheetUrl && <p><a className="btn" href={st.sheetUrl} target="_blank" rel="noreferrer">Mở Google Sheet của Team</a></p>}
+    {t.mapping_note && !t.mapping_confirmed_at && <div className="o27-banner">⚠ {t.mapping_note} <button className="sm" disabled={!!busy} onClick={() => confirm('Xác nhận mapping này?') && run('map', async () => { await api.post(`/api/mt/teams/${t.id}/confirm-mapping`); notify('Đã xác nhận mapping'); reload(); })}>Xác nhận mapping</button></div>}
+    <div className="btn-row">
+      <button disabled={!!busy} onClick={() => run('test', async () => { const r = await api.post(T('/api/o27/test')); setTest(r); notify(r.ok ? 'Kết nối hợp lệ' : 'Có bước chưa đạt', r.ok ? 'ok' : 'warn'); reload(); })} data-testid="team-test-conn">{busy === 'test' ? 'Đang kiểm tra…' : 'Test Connection (chỉ đọc)'}</button>
+      {!t.dest_active && <button className="primary" disabled={!!busy || !t.check?.ok} onClick={() => confirm('Xác nhận dùng file này làm nơi ghi của Team? Chỉ đơn của Team này được ghi vào đây.') && run('confirm', async () => { await api.post(T('/api/o27/confirm'), {}); notify('Đã xác nhận nơi ghi'); reload(); })}>Xác nhận nơi ghi</button>}
+      {t.dest_active && <button disabled={!!busy} onClick={() => run('auto', async () => { await api.post(T('/api/o27/settings'), { auto_sync: !t.auto_sync }); notify(t.auto_sync ? 'Đã tắt tự động đồng bộ' : 'Đã bật tự động đồng bộ đơn mới'); reload(); })}>{t.auto_sync ? 'Tắt tự động đồng bộ' : 'Bật tự động đồng bộ'}</button>}
+      {cfg.paused && <button disabled={!!busy} onClick={() => run('unpause', async () => { await api.post(T('/api/o27/settings'), { unpause: true }); reload(); })}>Tiếp tục đồng bộ</button>}
+      {go && <button onClick={() => go(`/teams/${t.id}`)}>Mở trang Team</button>}
+    </div>
+    {test?.steps && <ul className="steps">{test.steps.map((x, i) => <li key={i} className={x.ok ? 'ok' : 'bad'}>{x.ok ? '✓' : '✗'} <b>{x.name}</b>{x.detail ? <span className="muted"> — {x.detail}</span> : null}</li>)}</ul>}
+    <p className="small muted">Trạng thái: {t.ready ? 'Đã đọc mẫu SAN PM' : 'Chưa Test Connection'} · {t.dest_active ? 'Đã xác nhận nơi ghi' : 'Chưa xác nhận nơi ghi'} · Tự động đồng bộ {t.auto_sync ? 'BẬT' : 'TẮT'}. Đổi file/Google Account ở Teams → Sửa Team.</p>
+  </div>;
 }

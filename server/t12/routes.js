@@ -3,7 +3,7 @@ import { isConnected, accountEmail } from '../google.js';
 import { hasSheetsScope, FakeSheets } from '../o27/sheets.js';
 import { colIndex } from '../o27/a1.js';
 import * as C from './core.js';
-import { t12Ctx, t12Settings, saveT12Settings, plan, readState, enqueue, retryFailed, statusMap, stats, workerTick, labelUpdatePreview, labelUpdateApply, lockedLetters, invalidate } from './engine.js';
+import { t12Ctx, t12Settings, saveT12Settings, plan, readState, enqueue, retryFailed, statusMap, stats, workerTick, labelUpdatePreview, labelUpdateApply, lockedLetters, invalidate, repairPreview, repairApply } from './engine.js';
 
 const sheetUrl = (c, cfg, row) => (c.sheets instanceof FakeSheets ? `/api/t12/fake-sheet${row ? `#row${row}` : ''}` : `https://docs.google.com/spreadsheets/d/${cfg.spreadsheet_id}/edit#gid=${cfg.gid}${row ? `&range=A${row}` : ''}`);
 const parseUrl = u => { const m = String(u || '').match(/\/spreadsheets\/d\/([\w-]{20,})/); const g = String(u || '').match(/[#&?]gid=(\d+)/); return { id: m?.[1] || null, gid: g ? Number(g[1]) : null }; };
@@ -81,12 +81,19 @@ export function mountT12(app, ctx, wrap) {
   }));
   app.post('/api/t12/label-update/preview', wrap(async (req, res) => res.json(await labelUpdatePreview(X(), Number(req.body.orderId)))));
   app.post('/api/t12/label-update/apply', wrap(async (req, res) => { if (req.body.confirm !== true) throw new Error('Cần xác nhận'); res.json(await labelUpdateApply(X(), Number(req.body.orderId))); }));
+  // Sửa một lần đơn đã đồng bộ theo định dạng cũ: xem trước (CHỈ ĐỌC) → xác nhận
+  app.post('/api/t12/repair/preview', wrap(async (req, res) => { const c = X(); const r = await repairPreview(c); res.json({ ...r, sheetUrl: sheetUrl(c, t12Settings(c.db, c.mode)), items: r.items.map(x => ({ ...x, raw: undefined })) }); }));
+  app.post('/api/t12/repair/apply', wrap(async (req, res) => {
+    if (req.body.confirm !== true) throw new Error('Cần xác nhận sửa dữ liệu trên Google Sheets');
+    const ids = (req.body.orderIds || []).map(Number).filter(Boolean); if (!ids.length) throw new Error('Chưa chọn đơn nào');
+    res.json(await repairApply(X(), ids));
+  }));
   app.get('/api/t12/log', wrap((req, res) => { const c = X(); res.json(c.db.prepare('SELECT * FROM sheet_sync_log WHERE module_name = ? ORDER BY id DESC LIMIT 200').all(C.MODULE)); }));
   // Demo: xem bảng giả lập
   app.get('/api/t12/fake-sheet', wrap((req, res) => {
     const c = X(); if (!(c.sheets instanceof FakeSheets)) return res.redirect(sheetUrl(c, t12Settings(c.db, c.mode)));
     const sh = c.sheets.sheet(C.T12_GID); const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
-    const rows = []; for (let r = 0; r < sh.rowCount; r++) { const tds = []; for (let i = 0; i < C.NCOLS; i++) { const cl = sh.cells[`${r},${i}`]; const f = cl?.uev?.formulaValue; const v = f ? 'ƒ' : cl?.uev ? (cl.uev.stringValue ?? cl.uev.numberValue) : ''; const link = cl?.fmt?.textFormat?.link?.uri; tds.push(`<td${link ? ' style="color:#c81e1e;font-weight:bold;text-align:center"' : ''} title="${esc(f || link || '')}">${esc(v)}</td>`); } rows.push(`<tr id="row${r + 1}"><th>${r + 1}</th>${tds.join('')}</tr>`); }
+    const rows = []; for (let r = 0; r < sh.rowCount; r++) { const tds = []; for (let i = 0; i < C.NCOLS; i++) { const cl = sh.cells[`${r},${i}`]; const f = cl?.uev?.formulaValue; const v = f ? 'ƒ' : cl?.uev ? (cl.uev.stringValue ?? cl.uev.numberValue) : ''; const link = cl?.fmt?.textFormat?.link?.uri; const dt = cl?.fmt?.numberFormat?.type === 'DATE' && typeof v === 'number' ? new Date(Date.UTC(1899, 11, 30) + v * 864e5).toISOString().slice(0, 10).split('-').reverse().map(Number).join('/') : null; tds.push(`<td${link ? ' style="color:#1155cc;text-decoration:underline"' : ''} title="${esc(f || link || '')}">${esc(dt ?? v)}</td>`); } rows.push(`<tr id="row${r + 1}"><th>${r + 1}</th>${tds.join('')}</tr>`); }
     res.set('Content-Type', 'text/html; charset=utf-8').send(`<!doctype html><meta charset="utf-8"><title>Poshmark US T12 (giả lập)</title><style>body{font:12px Arial;margin:8px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 5px;white-space:nowrap;max-width:180px;overflow:hidden}tr:first-child td{background:#eee;font-weight:bold}</style><p><b>Bảng giả lập Demo — Poshmark US T12</b> (không phải Google Sheets thật). ƒ = ô công thức.</p><table><tr><th></th>${C.LETTERS.map(L => `<th>${L}</th>`).join('')}</tr>${rows.join('')}</table>`);
   }));
 }

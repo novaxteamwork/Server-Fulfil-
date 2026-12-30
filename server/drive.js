@@ -16,8 +16,8 @@ export class DemoDrive {
     while (cur) { const r = this.db.prepare('SELECT parent_id, name FROM drive_files WHERE id = ?').get(cur); if (!r) break; parts.unshift(r.name); cur = r.parent_id; }
     return parts;
   }
-  async ensurePath(parts) {
-    let parent = null;
+  async ensurePath(parts, startId = null) {
+    let parent = startId;
     for (const name of parts) {
       const r = this.db.prepare('SELECT id FROM drive_files WHERE is_folder = 1 AND name = ? AND parent_id IS ?').get(name, parent);
       if (r) { parent = r.id; continue; }

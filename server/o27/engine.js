@@ -4,18 +4,38 @@
 // kiểm tra lại ngay trước khi ghi và đọc lại sau khi ghi. Không chắc kết quả → xác minh, không ghi lần hai.
 import { tx } from '../db.js';
 import { isConnected } from '../google.js';
-import { quote, colIndex, isoToSerial } from './a1.js';
-import { INPUT_LETTERS, COLS } from './template.js';
+import { quote, colIndex, isoToSerial, LAST_LETTER } from './a1.js';
+import { INPUT_LETTERS, COLS, COL_BY_KEY } from './template.js';
 import { o27Settings, saveO27Settings, listRows, ensureItems, cellPlan, businessValues, cellValueToSheet, normTracking, cellFields, labelUrlOf, labelKey, LABEL_FORMAT, LABEL_FIELDS, labelFormula, datePattern, attachMockup, mockupFormula, MOCKUP_FORMAT, protectedLetters } from './model.js';
 import { serialToIso } from './a1.js';
 import { fmtDateBy } from './fmt.js';
 import { hasSheetsScope, isUncertain, FakeSheets } from './sheets.js';
+import { legacyClause, legacyBlock } from '../legacyRoute.js';
+
 
 const now = () => new Date().toISOString();
 const MODULE = 'ORDER_2027';
 const MAX_RETRIES = 8;
 const SETTLED = ['synced', 'writing', 'verify'];
 
+// Định tuyến Multi-Team: nơi ghi của Team chỉ nhận đơn đúng Team; nơi ghi Order 2027 cũ không nhận đơn của Team đã có nơi ghi riêng
+// Khi đã có Team: đơn chưa phân Team không được tự ghi vào đâu (không dùng Team mặc định làm fallback)
+const hasTeams = db => { try { return !!db.prepare("SELECT 1 FROM teams WHERE status <> 'archived' LIMIT 1").get(); } catch { return false; } };
+function routeClause(db, cfg, alias = 'o') {
+  if (cfg.team_id) return { sql: ` AND ${alias}.team_id = ?`, args: [Number(cfg.team_id)] };
+  if (!hasTeams(db)) return { sql: '', args: [] };
+  const lc = legacyClause(db, alias); // nơi ghi cũ chỉ dành cho Team được chỉ định (không ghi chéo đơn Team khác)
+  return { sql: ` AND ${alias}.team_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM teams t WHERE t.id = ${alias}.team_id AND t.dest_active = 1)${lc.sql}`, args: lc.args };
+}
+export function routeBlock(db, cfg, orderId) {
+  if (!hasTeams(db)) return null;
+  const o = db.prepare('SELECT o.team_id, t.name, t.dest_active FROM orders o LEFT JOIN teams t ON t.id = o.team_id WHERE o.id = ?').get(orderId) || {};
+  if (cfg.team_id && Number(o.team_id) !== Number(cfg.team_id)) return o.team_id ? `Đơn thuộc Team "${o.name}" — không ghi sang Sheet của Team khác` : 'Đơn chưa được phân Team — không ghi vào Sheet của Team';
+  if (!cfg.team_id && !o.team_id && hasTeams(db)) return 'Đơn chưa được phân Team (Account chưa gán Team) — gán Team cho Account rồi thử lại';
+  if (!cfg.team_id && o.dest_active) return `Đơn thuộc Team "${o.name}" đã có nơi ghi riêng — đồng bộ qua Team, không ghi vào nơi ghi Order 2027 cũ`;
+  if (!cfg.team_id) return legacyBlock(db, orderId);
+  return null;
+}
 function log(db, orderId, action, ok, message, rows) {
   db.prepare('INSERT INTO o27_sync_log(at, local_order_id, action, ok, message, rows) VALUES (?,?,?,?,?,?)').run(now(), orderId ?? null, action, ok ? 1 : 0, String(message || '').slice(0, 1000), rows ? JSON.stringify(rows) : null);
 }
@@ -42,12 +62,12 @@ export async function readState(sheets, cfg, tpl) {
   if (sh.properties.title !== cfg.sheet_name) throw Object.assign(new Error(`Worksheet GID ${cfg.gid} đang tên "${sh.properties.title}", không phải "${cfg.sheet_name}" (bị đổi tên?)`), { block: 'schema' });
   const T = quote(cfg.sheet_name);
   // render FORMULA: thấy được URL thật bên trong =HYPERLINK(...) ở cột Y (ngày ở dạng số serial)
-  const res = await sheets.values([`${T}!A1:AG1`, ...INPUT_LETTERS.map(L => `${T}!${L}2:${L}`)], { major: 'COLUMNS', render: 'FORMULA' });
-  const headers = Array.from({ length: 33 }, (_, i) => String(res.valueRanges[0].values?.[i]?.[0] ?? ''));
+  const res = await sheets.values([`${T}!A1:${LAST_LETTER}1`, ...INPUT_LETTERS.map(L => `${T}!${L}2:${L}`)], { major: 'COLUMNS', render: 'FORMULA' });
+  const headers = Array.from({ length: COLS.length }, (_, i) => String(res.valueRanges[0].values?.[i]?.[0] ?? ''));
   const col = {}; INPUT_LETTERS.forEach((L, i) => { col[L] = (res.valueRanges[i + 1].values?.[0] || []).map(v => String(v ?? '')); });
   const lastRow = 1 + Math.max(0, ...INPUT_LETTERS.map(L => { const a = col[L]; let n = a.length; while (n && a[n - 1].trim() === '') n--; return n; }));
   const byTracking = new Map();
-  for (const L of ['F', 'AG']) col[L].forEach((v, i) => { const k = normTracking(v); if (k) { const s = byTracking.get(k) || new Set(); s.add(i + 2); byTracking.set(k, s); } });
+  for (const L of ['F', COL_BY_KEY.tracking.letter]) col[L].forEach((v, i) => { const k = normTracking(v); if (k) { const s = byTracking.get(k) || new Set(); s.add(i + 2); byTracking.set(k, s); } });
   const byLabel = new Map(); // chống trùng theo nhãn: URL thật trong HYPERLINK / link / chữ
   (col.Y || []).forEach((v, i) => { const k = labelKey(labelUrlOf(v)); if (k) { const s = byLabel.get(k) || new Set(); s.add(i + 2); byLabel.set(k, s); } });
   const mismatch = tpl.columns.map((c, i) => (c.header.trim() !== headers[i].trim() ? `${c.letter}: mẫu "${c.header}" ≠ bảng "${headers[i]}"` : null)).filter(Boolean);
@@ -59,8 +79,9 @@ function globalBlockers(ctx, cfg, tpl, { forWrite }) {
   const b = [];
   if (ctx.mode === 'live') {
     if (!(ctx.sheets instanceof FakeSheets)) {
-      if (!isConnected(ctx.db)) b.push('Chưa kết nối Google');
-      else if (!hasSheetsScope(ctx.db)) b.push('Tài khoản Google chưa cấp quyền Google Sheets — vào Settings → Kết nối lại Google');
+      const sc = ctx.sheets?.cid || null; // Google Account của nơi ghi (Team có thể dùng connection riêng) — lỗi connection này không chặn connection khác
+      if (!isConnected(ctx.db, sc)) b.push(sc ? 'Google Account của Team chưa kết nối (Google Connections)' : 'Chưa kết nối Google');
+      else if (!hasSheetsScope(ctx.db, sc)) b.push('Tài khoản Google chưa cấp quyền Google Sheets — vào Settings → Kết nối lại Google');
     }
   }
   if (tpl.source === 'spec') b.push('Chưa đọc mẫu SAN PM từ Google Sheets (bấm "Đọc mẫu SAN PM")');
@@ -74,7 +95,7 @@ const rangeHit = (rg, r0, r1, c0, c1) => r0 < (rg.endRowIndex ?? 1e9) && r1 > (r
 
 // ---------- Lập kế hoạch ghi (dùng cho Xem trước và trước mỗi lần ghi) ----------
 export async function plan(ctx, orderIds, { forWrite = false } = {}) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   const gb = globalBlockers(ctx, cfg, tpl, { forWrite });
   let state = null, stateErr = null;
   try { state = await readState(sheets, cfg, tpl); } catch (e) { stateErr = e; }
@@ -91,6 +112,7 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
     const p = { orderId: id, stt: rows[0]?.stt, acc: rows[0]?.acc_name, items: [], blocking: [...gb], blockKind: gb.length ? 'error' : null, global: gb.length > 0, warnings: [], missing: [] };
     plans.push(p);
     if (!rows.length) { p.blocking.push('Đơn không tồn tại'); continue; }
+    const rb = routeBlock(db, cfg, id); if (rb) { p.blocking.push(rb); p.blockKind ||= 'review'; continue; }
     const todo = rows.filter(r => !SETTLED.includes(r.sync.status) && r.sync.status !== 'label_updated');
     if (!todo.length) { p.skip = 'Đơn đã đồng bộ'; continue; }
     if (todo.length < rows.length) p.warnings.push('Đơn đã có dòng trên SAN PM — dòng mới sẽ ghi ở cuối bảng, không liền kề (kiểm tra Key)');
@@ -120,7 +142,7 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
     const r1 = Math.min(...all.map(i => i.row)), r2 = Math.max(...all.map(i => i.row));
     const exist = new Map();
     if (r1 <= state.rowCount) {
-      const g = await sheets.gridData(`${quote(cfg.sheet_name)}!A${r1}:AG${Math.min(r2, state.rowCount)}`, 'sheets(data(startRow,rowData(values(userEnteredValue,formattedValue,note))))');
+      const g = await sheets.gridData(`${quote(cfg.sheet_name)}!A${r1}:${LAST_LETTER}${Math.min(r2, state.rowCount)}`, 'sheets(data(startRow,rowData(values(userEnteredValue,formattedValue,note))))');
       (g.sheets[0].data[0].rowData || []).forEach((rw, i) => exist.set(r1 + i, rw.values || []));
     }
     for (const p of plans) for (const it of p.items) {
@@ -138,7 +160,7 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
         const ci = colIndex(c.letter);
         if (rangeHit(pr.range, it.row - 1, it.row, ci, ci + 1)) { c.category = 'conflict'; c.note = 'Ô được bảo vệ'; p.blocking.push(`Dòng ${it.row} cột ${c.letter} nằm trong vùng được bảo vệ${pr.description ? ` (${pr.description})` : ''}`); p.blockKind ||= 'review'; }
       }
-      for (const m of state.merges) if (rangeHit(m, it.row - 1, it.row, 0, 33)) { p.blocking.push(`Dòng ${it.row} có ô gộp`); p.blockKind ||= 'review'; }
+      for (const m of state.merges) if (rangeHit(m, it.row - 1, it.row, 0, COLS.length)) { p.blocking.push(`Dòng ${it.row} có ô gộp`); p.blockKind ||= 'review'; }
     }
     for (const p of plans) p.blocking = [...new Set(p.blocking)];
   }
@@ -162,7 +184,7 @@ function sameValue(a, b) {
 }
 async function readRows(sheets, cfg, rows) {
   const r1 = Math.min(...rows), r2 = Math.max(...rows);
-  const g = await sheets.gridData(`${quote(cfg.sheet_name)}!A${r1}:AG${r2}`, 'sheets(data(rowData(values(userEnteredValue,formattedValue))))');
+  const g = await sheets.gridData(`${quote(cfg.sheet_name)}!A${r1}:${LAST_LETTER}${r2}`, 'sheets(data(rowData(values(userEnteredValue,formattedValue))))');
   const out = new Map(); (g.sheets[0].data[0].rowData || []).forEach((rw, i) => out.set(r1 + i, rw.values || [])); return out;
 }
 // So sánh các ô đã lên kế hoạch với bảng: 'match' | 'empty' | 'mixed'
@@ -189,7 +211,7 @@ function classify(e) {
 }
 
 export async function syncOrders(ctx, orderIds, { auto = false } = {}) {
-  const { db, mode, tpl, sheets } = ctx; const cfg0 = o27Settings(db, mode);
+  const { db, mode, tpl, sheets } = ctx; const cfg0 = o27Settings(db, mode, ctx.dest);
   return serialize(`${cfg0.spreadsheet_id}:${cfg0.gid}`, async () => {
     const results = [];
     for (const id of orderIds) {
@@ -203,6 +225,10 @@ export async function syncOrders(ctx, orderIds, { auto = false } = {}) {
         const c = classify(e); const temp = e.status === 429 || (isUncertain(e) && !/Chưa kết nối Google/.test(e.message));
         if (e.status === 429) cooldown.until = Date.now() + 60000;
         const msg = temp ? (e.status === 429 ? 'Google giới hạn tốc độ (429) — tự thử lại sau 1 phút' : 'Mất kết nối tới Google — tự thử lại: ' + e.message) : c.msg;
+        if (ctx.dest && (e.status === 403 || e.status === 404)) { // lỗi của RIÊNG Team này: tạm dừng nơi ghi của Team, giữ đơn trong hàng chờ, không retry liên tục
+          saveO27Settings(db, mode, { paused: `${c.msg} — cấp quyền rồi bấm Tiếp tục`, last_error: `${now()} — ${c.msg}` }, ctx.dest);
+          markQueued(ctx, id, c.msg, Date.now()); results.push({ orderId: id, status: 'pending', message: c.msg, teamError: true }); log(db, id, 'sync', false, c.msg); break;
+        }
         const st = markQueued(ctx, id, msg, temp ? (e.status === 429 ? cooldown.until : null) : undefined);
         results.push({ orderId: id, status: st, message: msg }); log(db, id, 'sync', false, msg);
       }
@@ -215,7 +241,7 @@ const cooldown = { until: 0 };
 export const syncCooldown = cooldown;
 // Ghi nhận đơn chưa ghi được: retryAt khác undefined → "Chờ đồng bộ" (tự thử lại); undefined → "Lỗi đồng bộ"
 function markQueued(ctx, orderId, msg, retryAt) {
-  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   ensureItems(db, [orderId], tpl);
   let st = retryAt === undefined ? 'error' : 'pending';
   tx(db, () => {
@@ -234,7 +260,7 @@ function markQueued(ctx, orderId, msg, retryAt) {
 
 // Đồng bộ thủ công (người dùng bấm Đồng bộ): đưa đơn vào hàng chờ; bộ chạy nền ghi lần lượt, tôn trọng hạn mức Google
 export function queueOrders(ctx, orderIds) {
-  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   if (!cfg.confirmed_at) throw new Error('Cần xác nhận nơi ghi trong cửa sổ Xem trước');
   ensureItems(db, orderIds, tpl);
   let n = 0;
@@ -253,7 +279,7 @@ export function queueOrders(ctx, orderIds) {
 }
 
 async function syncOne(ctx, orderId, { auto }) {
-  const { db, mode, tpl, sheets } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, tpl, sheets } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   ensureItems(db, [orderId], tpl);
   const items = db.prepare('SELECT id, order_id, pos FROM o27_items WHERE order_id = ? AND deleted_at IS NULL ORDER BY pos, id').all(orderId);
   // 1) Lần trước không chắc kết quả → xác minh trước, KHÔNG ghi lại vội
@@ -282,7 +308,7 @@ async function syncOne(ctx, orderId, { auto }) {
     const keep = false; // lỗi riêng của đơn → hiện "Lỗi đồng bộ" kèm lý do (sửa xong bấm Đồng bộ lại)
     for (const it of p.items) { const r = rec(db, cfg, it.itemId); upsert(db, cfg, tpl, { id: it.itemId, order_id: orderId }, { synchronization_status: keep ? 'pending' : st, last_error: msg, next_attempt_at: keep ? backoff(r?.retry_count || 3) : null, retry_count: (r?.retry_count || 0) + (keep ? 1 : 0) }); }
     log(db, orderId, 'sync', false, msg);
-    if (/tiêu đề SAN PM đã thay đổi|bị đổi tên|Không tìm thấy worksheet/.test(msg)) saveO27Settings(db, mode, { paused: 'Cấu trúc SAN PM thay đổi — đọc lại mẫu rồi bỏ tạm dừng', last_error: msg });
+    if (/tiêu đề SAN PM đã thay đổi|bị đổi tên|Không tìm thấy worksheet/.test(msg)) saveO27Settings(db, mode, { paused: 'Cấu trúc SAN PM thay đổi — đọc lại mẫu rồi bỏ tạm dừng', last_error: msg }, ctx.dest);
     return { orderId, status: st, message: msg, plan: p };
   }
   // 3) Ghi (một batchUpdate = nguyên tử)
@@ -310,9 +336,14 @@ async function syncOne(ctx, orderId, { auto }) {
       return { orderId, status: 'verify', message: 'Mất phản hồi từ Google — sẽ xác minh rồi mới ghi lại' };
     }
     const c = classify(e);
+    if (ctx.dest && (e.status === 403 || e.status === 404)) {
+      for (const pl of planned) upsert(db, cfg, tpl, { id: pl.itemId, order_id: orderId }, { synchronization_status: 'pending', destination_row_number: null, next_attempt_at: now(), last_error: c.msg });
+      saveO27Settings(db, mode, { paused: `${c.msg} — cấp quyền rồi bấm Tiếp tục`, last_error: `${now()} — ${c.msg}` }, ctx.dest);
+      log(db, orderId, 'write', false, c.msg); return { orderId, status: 'pending', message: c.msg, teamError: true };
+    }
     for (const pl of planned) { const r = rec(db, cfg, pl.itemId); const n = (r?.retry_count || 0) + 1; const giveUp = !c.retry || n > MAX_RETRIES;
       upsert(db, cfg, tpl, { id: pl.itemId, order_id: orderId }, { synchronization_status: giveUp && c.status === 'pending' ? 'error' : c.status, destination_row_number: null, retry_count: n, next_attempt_at: giveUp ? null : backoff(n), last_error: c.msg }); }
-    saveO27Settings(db, mode, { last_error: `${now()} — ${c.msg}` });
+    saveO27Settings(db, mode, { last_error: `${now()} — ${c.msg}` }, ctx.dest);
     log(db, orderId, 'write', false, c.msg);
     return { orderId, status: c.status, message: c.msg };
   }
@@ -321,7 +352,7 @@ async function syncOne(ctx, orderId, { auto }) {
   try { outcome = await checkPlanned(sheets, cfg, planned); } catch (e) { outcome = 'unknown'; }
   if (outcome === 'match') {
     finishSynced(db, cfg, tpl, planned.map(pl => ({ item: { id: pl.itemId, order_id: orderId }, ver: { planned: pl, written } })));
-    saveO27Settings(db, mode, { last_success: now() });
+    saveO27Settings(db, mode, { last_success: now() }, ctx.dest);
     log(db, orderId, 'write', true, `Đã ghi ${planned.length} dòng`, planned.map(x => x.row));
     return { orderId, status: 'synced', rows: planned.map(x => x.row), message: `Đã ghi dòng ${planned.map(x => x.row).join(', ')}` };
   }
@@ -336,39 +367,40 @@ function finishSynced(db, cfg, tpl, list) {
 
 // ---------- Hàng đợi tự động ----------
 export function enqueueNew(ctx) {
-  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   if (!cfg.auto_sync || !cfg.confirmed_at || !cfg.activation_at || cfg.paused) return 0;
   // Chỉ đơn tạo SAU thời điểm kích hoạt (không tự đồng bộ đơn lịch sử)
-  const ids = db.prepare(`SELECT o.id FROM orders o WHERE o.deleted_at IS NULL AND o.created_at >= ? AND o.tracking <> '' AND NOT EXISTS (SELECT 1 FROM o27_sync s WHERE s.local_order_id = o.id AND s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ? AND s.module_name = ?)`)
-    .all(cfg.new_only ? cfg.activation_at : '0000', cfg.spreadsheet_id, cfg.gid, MODULE).map(r => r.id);
+  const rc = routeClause(db, cfg);
+  const ids = db.prepare(`SELECT o.id FROM orders o WHERE o.deleted_at IS NULL AND o.created_at >= ? AND o.tracking <> '' AND NOT EXISTS (SELECT 1 FROM o27_sync s WHERE s.local_order_id = o.id AND s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ? AND s.module_name = ?)${rc.sql}`)
+    .all(cfg.new_only ? cfg.activation_at : '0000', cfg.spreadsheet_id, cfg.gid, MODULE, ...rc.args).map(r => r.id);
   if (!ids.length) return 0;
   ensureItems(db, ids, tpl);
   tx(db, () => { for (const id of ids) for (const it of db.prepare('SELECT id, order_id FROM o27_items WHERE order_id = ? AND deleted_at IS NULL').all(id)) upsert(db, cfg, tpl, it, { synchronization_status: 'pending', next_attempt_at: now() }); });
   return ids.length;
 }
 export async function workerTick(ctx) {
-  const { db, mode } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   if (cfg.paused) return [];
   enqueueNew(ctx);
   if (!cfg.confirmed_at) return [];
   if (cooldown.until > Date.now()) return [];
   // Hàng chờ chỉ gồm đơn người dùng đã bấm đồng bộ, đơn tự động (khi bật) và lần ghi cần xác minh
   const due = db.prepare(`SELECT s.local_order_id id, MIN(COALESCE(x.sale_date, o.sale_date, o.date)) d, MIN(o.stt) stt FROM o27_sync s JOIN orders o ON o.id = s.local_order_id LEFT JOIN o27_orders x ON x.order_id = o.id
-    WHERE s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ? AND s.module_name = ? AND s.synchronization_status IN ('pending','verify','writing') AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= ?)
-    GROUP BY s.local_order_id ORDER BY d, stt`).all(cfg.spreadsheet_id, cfg.gid, MODULE, now()).map(r => r.id);
+    WHERE s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ? AND s.module_name = ? AND s.synchronization_status IN ('pending','verify','writing') AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= ?)${routeClause(db, cfg).sql}
+    GROUP BY s.local_order_id ORDER BY d, stt LIMIT 10`).all(cfg.spreadsheet_id, cfg.gid, MODULE, now(), ...routeClause(db, cfg).args).map(r => r.id);
   if (!due.length) return [];
   return syncOrders(ctx, due, { auto: true });
 }
 
 // Đặt lại đơn lỗi/cần kiểm tra để đồng bộ lại
 export function requeue(ctx, orderIds) {
-  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   tx(db, () => { for (const id of orderIds) for (const it of db.prepare('SELECT id, order_id FROM o27_items WHERE order_id = ? AND deleted_at IS NULL').all(id)) { const r = rec(db, cfg, it.id); if (!r || ['error', 'review', 'duplicate', 'pending'].includes(r.synchronization_status)) upsert(db, cfg, tpl, it, { synchronization_status: 'pending', next_attempt_at: now(), retry_count: 0 }); } });
 }
 
 // ---------- Tìm dòng trên SAN PM theo danh tính đơn (dòng có thể đã bị sắp xếp/chèn) ----------
 export async function locate(ctx, orderId) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   const recs = db.prepare(`SELECT * FROM o27_sync WHERE local_order_id = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status = 'synced' ORDER BY local_order_item_id`).all(orderId, cfg.spreadsheet_id, cfg.gid);
   if (!recs.length) throw new Error('Đơn chưa được đồng bộ lên SAN PM');
   const ver = JSON.parse(recs[0].verification_data || '{}');
@@ -380,9 +412,9 @@ export async function locate(ctx, orderId) {
   return { found: true, rows, url: sheets.url(cfg.gid, rows[0]), moved: rows[0] !== recs[0].destination_row_number };
 }
 
-// ---------- Nhãn cập nhật: xem trước + cập nhật F / Y / AG sau khi xác nhận ----------
+// ---------- Nhãn cập nhật: xem trước + cập nhật F / Y / Tracking (AK) sau khi xác nhận ----------
 export async function labelUpdatePreview(ctx, orderId) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   const recs = db.prepare(`SELECT * FROM o27_sync WHERE local_order_id = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status = 'synced' ORDER BY local_order_item_id`).all(orderId, cfg.spreadsheet_id, cfg.gid);
   if (!recs.length) throw new Error('Đơn chưa được đồng bộ lên SAN PM');
   const ver = JSON.parse(recs[0].verification_data || '{}').written || {};
@@ -397,12 +429,12 @@ export async function labelUpdatePreview(ctx, orderId) {
   const cells = [];
   if (cfg.f_source === 'tracking' && (ver.id_pm || '') !== cur.id_pm) cells.push({ letter: 'F', header: tpl.columns[5].header, old: ver.id_pm || '', next: cur.id_pm });
   if ((ver.label || '') !== cur.label) cells.push({ letter: 'Y', header: tpl.columns[24].header, old: ver.label || '', next: cur.label });
-  if ((ver.tracking || '') !== cur.tracking) cells.push({ letter: 'AG', header: tpl.columns[32].header, old: ver.tracking || '', next: cur.tracking });
+  const TK = COL_BY_KEY.tracking; if ((ver.tracking || '') !== cur.tracking) cells.push({ letter: TK.letter, header: tpl.columns[TK.index]?.header || TK.header, old: ver.tracking || '', next: cur.tracking });
   return { orderId, stt: cur.stt, rows, cells, oldTracking: ver.tracking, newTracking: cur.tracking, oldLabel: ver.label, newLabel: cur.label,
     dependent: ['W Key / H ID Order: do bảng tự sinh (theo ID POSHMARK) — ứng dụng không ghi', 'Không đổi sản phẩm, design, earning, trạng thái, thông tin người bán'], warnings, canApply: rows.length > 0 && rows.length === recs.length && cells.length > 0 };
 }
 export async function labelUpdateApply(ctx, orderId) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {
     const gb = globalBlockers(ctx, cfg, tpl, { forWrite: true }); if (gb.length) throw new Error(gb.join('; '));
     const pv = await labelUpdatePreview(ctx, orderId);
@@ -426,8 +458,8 @@ export async function labelUpdateApply(ctx, orderId) {
   });
 }
 
-export function stats(db, mode) {
-  const cfg = o27Settings(db, mode);
+export function stats(db, mode, dest) {
+  const cfg = o27Settings(db, mode, dest);
   const q = s => db.prepare(`SELECT COUNT(DISTINCT local_order_id) c FROM o27_sync WHERE destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status IN (${s.map(() => '?').join(',')})`).get(cfg.spreadsheet_id, cfg.gid, ...s).c;
   const nextAt = db.prepare(`SELECT MIN(next_attempt_at) t FROM o27_sync WHERE destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status = 'pending'`).get(cfg.spreadsheet_id, cfg.gid).t;
   const lastPendErr = db.prepare(`SELECT last_error e FROM o27_sync WHERE destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status = 'pending' AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1`).get(cfg.spreadsheet_id, cfg.gid)?.e || null;
@@ -441,7 +473,7 @@ export { isoToSerial, COLS };
 // Chỉ đụng tới ô cột Y có link http(s) (giữ nguyên URL gốc, không đổi quyền Drive); không đổi nền/viền; không đụng cột khác.
 export const LABEL_COL_WIDTH = 70;
 export async function normalizeLabelColumn(ctx, { apply = false } = {}) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {
     const state = await readState(sheets, cfg, tpl);
     const yi = colIndex('Y');
@@ -481,7 +513,7 @@ export async function normalizeLabelColumn(ctx, { apply = false } = {}) {
 
 // ---------- Mockup MT cho dòng ĐÃ đồng bộ: chỉ ghi ô AB khi còn trống (không đồng bộ lại cả đơn, không tạo dòng mới) ----------
 export async function fillMockupCells(ctx, orderIds) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   if (!orderIds.length) return [];
   const gb = globalBlockers(ctx, cfg, tpl, { forWrite: true });
   if (gb.length) return [{ blocked: gb.join('; ') }];
@@ -523,7 +555,7 @@ export async function fillMockupCells(ctx, orderIds) {
         setM(t.id, { sheet_status: mine ? 'written' : 'seller_filled', sheet_row: t.row, sheet_error: null }); out.push({ id: t.id, status: mine ? 'written' : 'seller_filled' }); continue;
       }
       requests.push({ updateCells: { range: { sheetId: state.sheetId, startRowIndex: t.row - 1, endRowIndex: t.row, startColumnIndex: ci, endColumnIndex: ci + 1 },
-        rows: [{ values: [{ userEnteredValue: { formulaValue: mockupFormula(t.url) }, userEnteredFormat: MOCKUP_FORMAT }] }], fields: LABEL_FIELDS } });
+        rows: [{ values: [{ userEnteredValue: { stringValue: t.url } }] }], fields: 'userEnteredValue' } }); // link Drive gốc
       writing.push(t);
     }
     if (!requests.length) return out;
@@ -535,7 +567,7 @@ export async function fillMockupCells(ctx, orderIds) {
     }
     const back = await readRows(sheets, cfg, writing.map(t => t.row)).catch(() => null);
     for (const t of writing) {
-      const ok = back ? back.get(t.row)?.[ci]?.userEnteredValue?.formulaValue === mockupFormula(t.url) : true;
+      const ok = back ? back.get(t.row)?.[ci]?.userEnteredValue?.stringValue === t.url : true;
       setM(t.id, { sheet_status: ok ? 'written' : 'review', sheet_row: t.row, sheet_error: ok ? null : 'Đọc lại ô AB không khớp — kiểm tra SAN PM' });
       out.push({ id: t.id, status: ok ? 'written' : 'review', row: t.row });
     }
@@ -544,8 +576,8 @@ export async function fillMockupCells(ctx, orderIds) {
   });
 }
 // Đơn có Mockup đã upload nhưng ô AB chưa xử lý (dòng đã đồng bộ) — để nhịp nền ghi tiếp
-export function mockupFillDue(db, mode, limit = 5) {
-  const cfg = o27Settings(db, mode);
+export function mockupFillDue(db, mode, limit = 5, dest) {
+  const cfg = o27Settings(db, mode, dest);
   return db.prepare(`SELECT DISTINCT m.order_id id FROM mockups m JOIN o27_sync s ON s.local_order_item_id = m.item_id AND s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ? AND s.synchronization_status = 'synced'
     WHERE m.mockup_front_upload_status = 'uploaded' AND m.sheet_status = '' AND (m.sheet_error IS NULL OR m.updated_at <= ?) LIMIT ?`).all(cfg.spreadsheet_id, cfg.gid, new Date(Date.now() - 60000).toISOString(), limit).map(r => r.id);
 }
@@ -553,8 +585,8 @@ export function mockupFillDue(db, mode, limit = 5) {
 // ---------- Bổ sung ô còn trống của dòng ĐÃ đồng bộ (vd. Size J sau khi đọc được size từ email) ----------
 // Chỉ ghi ô đang TRỐNG trên SAN PM, đúng dòng (F khớp tracking), không đụng ô khác; ô người bán đã nhập → giữ nguyên.
 export const BLANK_FILL_LETTERS = ['J'];
-export function blankFillDue(db, mode, letters = BLANK_FILL_LETTERS, limit = 20) {
-  const cfg = o27Settings(db, mode);
+export function blankFillDue(db, mode, letters = BLANK_FILL_LETTERS, limit = 20, dest) {
+  const cfg = o27Settings(db, mode, dest);
   const recs = db.prepare(`SELECT s.local_order_id oid, s.local_order_item_id iid, s.verification_data v FROM o27_sync s JOIN o27_items i ON i.id = s.local_order_item_id AND i.deleted_at IS NULL
     WHERE s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ? AND s.module_name = ? AND s.synchronization_status = 'synced'`).all(cfg.spreadsheet_id, cfg.gid, MODULE);
   const out = new Set();
@@ -566,7 +598,7 @@ export function blankFillDue(db, mode, letters = BLANK_FILL_LETTERS, limit = 20)
   return [...out];
 }
 export async function fillSyncedBlanks(ctx, orderIds, letters = BLANK_FILL_LETTERS) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode);
+  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
   if (!orderIds.length) return [];
   const gb = globalBlockers(ctx, cfg, tpl, { forWrite: true }); if (gb.length) return [{ blocked: gb.join('; ') }];
   return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {

@@ -32,10 +32,10 @@ try {
   await page.click('[data-testid=t12-sync-selected]');
   await page.waitForSelector('[data-testid=t12-preview] .t12-plans');
   const pv = await page.textContent('[data-testid=t12-preview]');
-  ok(3, 'Xem trước hiện tên Sheet đích, dòng dự kiến, cột bảo vệ', /Poshmark US T12/.test(pv) && /Dòng mẫu FDX tiếp theo/.test(pv) && /D, H, N, U, Y, AD, AE/.test(pv));
+  ok(3, 'Xem trước hiện tên Sheet đích, dòng dự kiến, cột bảo vệ', /Poshmark US T12/.test(pv) && /Dòng mẫu FDX tiếp theo/.test(pv) && /D, H, N, Y, AD, AE/.test(pv) && !/D, H, N, U,/.test(pv));
   const cells = await page.$$eval('[data-testid=t12-cells] tbody tr', trs => trs.map(tr => [...tr.children].map(td => td.textContent)));
   const byL = Object.fromEntries(cells.map(r => [r[0], r]));
-  ok(4, 'Bảng ô: 34 cột; D/H/N/U/Y/AD/AE "Bảo vệ"; Q ghi PDF; AH ghi tracking', cells.length === 34 && ['D', 'H', 'N', 'U', 'Y', 'AD', 'AE'].every(L => /Bảo vệ/.test(byL[L][4])) && byL.Q[3] === 'PDF' && /^\d{10,}$/.test(byL.AH[3]), `D: ${byL.D?.[4]} · Q: ${byL.Q?.[3]} · AH: ${byL.AH?.[3]}`);
+  ok(4, 'Bảng ô: 34 cột; D/H/N/Y/AD/AE "Bảo vệ", U không bảo vệ; Q ghi nguyên URL Drive (không chữ PDF); AH ghi tracking', cells.length === 34 && ['D', 'H', 'N', 'Y', 'AD', 'AE'].every(L => /Bảo vệ/.test(byL[L][4])) && !/Bảo vệ/.test(byL.U[4]) && /^https:\/\/drive\.google\.com\/file\/d\//.test(byL.Q[3]) && byL.Q[3] !== 'PDF' && /^\d{10,}$/.test(byL.AH[3]), `D: ${byL.D?.[4]} · Q: ${byL.Q?.[3]} · U: ${byL.U?.[4]} · AH: ${byL.AH?.[3]}`);
   ok(5, 'Team hiện tại FDx được giữ nguyên', byL.D[2] === 'FDx', byL.D[2]);
   await page.screenshot({ path: path.join(OUT, 't12-01-preview.png') });
   await page.click('[data-testid=t12-confirm]');
@@ -45,10 +45,10 @@ try {
   ok(7, 'Ghi vào dòng mẫu FDX liên tiếp sau đơn cuối (8, 9)', JSON.stringify(rowsSynced) === '[8,9]', JSON.stringify(rowsSynced));
   const html = await (await fetch(BASE + '/api/t12/fake-sheet')).text();
   const row8 = html.match(/<tr id="row8">(.*?)<\/tr>/)[1].split('<td').slice(1).map(x => x.replace(/^[^>]*>/, '').replace(/<\/td>$/, ''));
-  ok(8, 'Bảng giả lập: D=FDx, H/N/AD/AE vẫn là công thức, U trống, Q=PDF', row8[3] === 'FDx' && row8[7] === 'ƒ' && row8[13] === 'ƒ' && row8[29] === 'ƒ' && row8[30] === 'ƒ' && row8[20] === '' && row8[16] === 'PDF', row8.slice(0, 8).join('|'));
+  ok(8, 'Bảng giả lập: D=FDx, H/N/AD/AE vẫn là công thức, C hiển thị ngày d/m/yyyy, Q = URL Drive, U trống hoặc URL Drive', row8[3] === 'FDx' && row8[7] === 'ƒ' && row8[13] === 'ƒ' && row8[29] === 'ƒ' && row8[30] === 'ƒ' && /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(row8[2]) && /^https:\/\/drive\.google\.com\/file\/d\//.test(row8[16]) && (row8[20] === '' || /^https:\/\/drive\.google\.com\//.test(row8[20])), row8.slice(0, 8).join('|') + ' | Q ' + row8[16] + ' | U ' + row8[20]);
   await sleep(5500); await page.waitForTimeout(300);
   const dots = await page.$$eval('[data-testid=grid] [data-t12="Đã đồng bộ"]', x => x.length);
-  ok(9, 'Cột STT hiện chấm trạng thái "Đã đồng bộ" cho 2 đơn, không thêm cột', dots === 2 && hdr === (await page.$$eval('[data-testid=grid] thead th', th => th.length)), `chấm ${dots}`);
+  ok(9, 'Cột Đồng bộ (thay Status) báo "Đã đồng bộ" cho 2 đơn, không thêm cột', dots === 2 && hdr === (await page.$$eval('[data-testid=grid] thead th', th => th.length)), `chấm ${dots}`);
   // đồng bộ lại → không trùng
   await j('/api/t12/sync', { orderIds: Object.keys(s1.byOrder).map(Number) }); await sleep(5000);
   const s2 = await j('/api/t12/state');
@@ -60,9 +60,13 @@ try {
   ok(11, 'Settings → Kiểm tra kết nối (chỉ đọc): đúng worksheet + GID, tiêu đề khớp, còn dòng mẫu', /Poshmark US T12 \(GID 1406764604\)/.test(steps) && /Khớp/.test(steps) && /Dòng tiếp theo: 10/.test(steps), steps.slice(0, 160));
   await page.click('[data-testid=t12-settings] button:has-text("Đọc cấu trúc Sheet")'); await page.waitForSelector('.t12-inspect');
   const ins = await page.textContent('.t12-inspect');
-  ok(12, 'Đọc cấu trúc: cột được ghi không gồm D/H/N/U/Y/AD/AE; vùng khoá I–L', /Cột bảo vệ \(không ghi\): D, H, N, U, Y, AD, AE/.test(ins) && /I, J, K, L/.test(ins), ins.match(/Cột ứng dụng được ghi: [^C]*/)?.[0]);
+  ok(12, 'Đọc cấu trúc: cột bảo vệ D/H/N/Y/AD/AE, U được ghi; vùng khoá I–L', /Cột bảo vệ \(không ghi\): D, H, N, Y, AD, AE/.test(ins) && /được ghi: [^·]*\bU\b/.test(ins) && /I, J, K, L/.test(ins), ins.match(/Cột ứng dụng được ghi: [^C]*/)?.[0]);
+  const w0 = (await j('/api/t12/log')).length;
+  await page.click('[data-testid=t12-repair-preview]'); await page.waitForSelector('[data-testid=t12-repair-table]');
+  const rp = await page.textContent('[data-testid=t12-repair-table]');
+  ok(13, 'Xem trước sửa dữ liệu (chỉ đọc): 2 đơn mới đã đúng định dạng → "Không cần sửa", không ghi gì', /Đã xác minh/.test(rp) && (rp.match(/Không cần sửa/g) || []).length === 2 && (await j('/api/t12/log')).length === w0, rp.slice(0, 200));
   await page.screenshot({ path: path.join(OUT, 't12-02-settings.png'), fullPage: true });
-  ok(13, 'Không có lỗi JavaScript', !errors.length, errors.join(' | '));
+  ok(14, 'Không có lỗi JavaScript', !errors.length, errors.join(' | '));
 } catch (e) { ok(99, 'Lỗi kịch bản', false, e.message); await page.screenshot({ path: path.join(OUT, 't12-error.png') }).catch(() => {}); }
 await browser.close();
 const pass = results.filter(r => r.pass).length; console.log(`\n${pass}/${results.length} đạt. Ảnh chụp: ${OUT}`); process.exit(pass === results.length ? 0 : 1);

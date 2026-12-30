@@ -67,7 +67,7 @@ export function T12PreviewModal({ req, onClose, notify, onDone }) {
       {!data && !err && <div className="loading">Đang đọc Google Sheets (chỉ đọc)…</div>}
       {d && <div className="t12-dest">
         <div><b>Nơi ghi:</b> {d.title} → <b>{d.sheet}</b> (GID {d.gid}) · <a href={data.sheetUrl} target="_blank" rel="noopener noreferrer">Mở Google Sheets</a></div>
-        <div className="muted small">Dòng có đơn cuối cùng: {d.lastData ?? '—'} · Dòng mẫu FDX tiếp theo: <b>{d.nextRow ?? 'không còn'}</b> · Còn {d.templatesLeft >= 500 ? '≥500' : d.templatesLeft} dòng mẫu · Cột bảo vệ (không bao giờ ghi): D, H, N, U, Y, AD, AE{d.locked?.length ? ` · Vùng khoá trên Sheet (tài khoản không có quyền sửa): ${d.locked.sort().join(', ')}` : ''}</div>
+        <div className="muted small">Dòng có đơn cuối cùng: {d.lastData ?? '—'} · Dòng mẫu FDX tiếp theo: <b>{d.nextRow ?? 'không còn'}</b> · Còn {d.templatesLeft >= 500 ? '≥500' : d.templatesLeft} dòng mẫu · Cột bảo vệ (không bao giờ ghi): D, H, N, Y, AD, AE{d.locked?.length ? ` · Vùng khoá trên Sheet (tài khoản không có quyền sửa): ${d.locked.sort().join(', ')}` : ''}</div>
       </div>}
       {data && <table className="t12-plans">
         <thead><tr><th>STT</th><th>Tên acc</th><th>ID Cus.</th><th>Dòng dự kiến</th><th>Kết quả</th></tr></thead>
@@ -82,7 +82,7 @@ export function T12PreviewModal({ req, onClose, notify, onDone }) {
               <table className="t12-cells" data-testid="t12-cells"><thead><tr><th>Cột</th><th>Tên cột</th><th>Giá trị hiện tại</th><th>Giá trị dự kiến ghi</th><th>Xử lý</th></tr></thead>
                 <tbody>{p.cells.map(c => { const [lb, fg, bg] = CAT[c.category] || [c.category, '#000', '#fff']; return (
                   <tr key={c.letter} style={{ background: bg }}><td><b>{c.letter}</b></td><td>{c.title}</td><td className="small mono">{String(c.existing || '').slice(0, 60)}</td>
-                    <td className="mono">{c.category === 'write' ? (c.letter === 'Q' ? <span style={{ color: '#C81E1E', fontWeight: 700 }}>PDF</span> : c.display) : c.category === 'keep' ? c.display : ''}</td>
+                    <td className="mono">{c.category === 'write' ? (c.link ? <a href={c.link} target="_blank" rel="noopener noreferrer" style={{ color: '#1155cc', textDecoration: 'underline', wordBreak: 'break-all' }}>{c.display}</a> : c.display) : c.category === 'keep' ? c.display : ''}</td>
                     <td style={{ color: fg }}><b>{lb}</b>{c.note ? <span className="small"> · {c.note}</span> : ''}</td></tr>); })}</tbody></table>
             </td></tr>}
           </React.Fragment>;
@@ -104,7 +104,7 @@ export function T12Settings({ notify }) {
   return (
     <section data-testid="t12-settings">
       <h3>Google Sheets - Order</h3>
-      <p className="muted small">Đồng bộ một chiều trang Order → <b>Poshmark US T12</b>. Độc lập với Order 2027 → SAN PM. Không bao giờ ghi các cột D (Team), H, N, U (Mockup MT), Y, AD, AE.</p>
+      <p className="muted small">Đồng bộ một chiều trang Order → <b>Poshmark US T12</b>. Độc lập với Order 2027 → SAN PM. Không bao giờ ghi các cột D (Team), H, N, Y, AD, AE. Q = URL Drive đầy đủ của label PDF, U = URL Drive Mockup MT (AD tự hiển thị ảnh), C = ngày d/m/yyyy.</p>
       <div className="form-grid">
         <label>Tài khoản Google</label><div>{t.demo ? 'Demo (bảng giả lập)' : t.google.connected ? <>{t.google.email || 'Đã kết nối'} {t.google.sheetsScope ? '' : <span className="err-text">— chưa cấp quyền Google Sheets</span>}</> : <span className="err-text">Chưa kết nối</span>}</div>
         <label>Spreadsheet URL</label><input value={form.url} disabled={t.demo} onChange={e => setForm({ ...form, url: e.target.value })} />
@@ -137,8 +137,42 @@ export function T12Settings({ notify }) {
         <div>Cột bảo vệ (không ghi): {ins.protectedColumns.join(', ')}{ins.locked.length ? ` · Vùng khoá trên Sheet (tài khoản không có quyền sửa): ${[...ins.locked].sort().join(', ')}` : ''}</div>
         {Object.entries(ins.dropdowns).map(([L, list]) => <div key={L}>Dropdown {L}: {list.join(' | ')}</div>)}
       </div>}
+      <T12Repair notify={notify} />
       {preview && <T12PreviewModal req={preview} onClose={() => setPreview(null)} notify={notify} onDone={reload} />}
     </section>
   );
 }
 export { useRef };
+
+// Sửa một lần các đơn đã đồng bộ theo định dạng cũ: Q "PDF" → URL đầy đủ, C → định dạng ngày, U trống → URL Mockup MT
+export function T12Repair({ notify }) {
+  const [pv, setPv] = useState(null); const [sel, setSel] = useState(new Set()); const [busy, setBusy] = useState(''); const [res, setRes] = useState(null);
+  const load = async () => { setBusy('pv'); setRes(null); try { const r = await api.post('/api/t12/repair/preview'); setPv(r); setSel(new Set(r.items.filter(x => x.verified && x.changes.length).map(x => x.orderId))); } catch (e) { notify(e.message, 'error'); } finally { setBusy(''); } };
+  const apply = async () => {
+    const ids = [...sel]; if (!ids.length) return;
+    if (!confirm(`Sửa ${ids.length} đơn trên Google Sheets "Poshmark US T12"?\nChỉ ghi các ô C (định dạng ngày), Q (URL label), U (Mockup MT nếu trống) đã xem trước. Giá trị cũ được sao lưu.`)) return;
+    setBusy('apply'); try { const r = await api.post('/api/t12/repair/apply', { orderIds: ids, confirm: true }); setRes(r); notify(r.ok ? `Đã sửa ${r.items.length} đơn` : (r.message || 'Có đơn đọc lại không khớp — xem chi tiết'), r.ok ? undefined : 'error'); setPv(null); } catch (e) { notify(e.message, 'error'); } finally { setBusy(''); }
+  };
+  const bg = c => (c && c.green === 1 && !c.red && !c.blue ? 'xanh lá' : c ? `rgb(${[c.red, c.green, c.blue].map(x => Math.round((x || 0) * 255)).join(',')})` : '—');
+  const link = u => (u ? <a href={u} target="_blank" rel="noopener noreferrer" style={{ wordBreak: 'break-all' }}>{u}</a> : '—');
+  return (
+    <div className="t12-repair" data-testid="t12-repair" style={{ marginTop: 16 }}>
+      <h4>Sửa đơn đã đồng bộ (Label / Mockup MT / Date / Earning)</h4>
+      <p className="muted small">Kiểm tra các đơn ứng dụng đã ghi lên Poshmark US T12. Chỉ sửa dòng đã xác minh đúng đơn (Tracking, Tên acc, Buyer, File ID label). Không thêm dòng, không đổi trạng thái đồng bộ, không ghi đè U đã có dữ liệu.</p>
+      <div className="row-gap">
+        <button disabled={!!busy} onClick={load} data-testid="t12-repair-preview">{busy === 'pv' ? 'Đang đọc Sheet…' : 'Xem trước sửa dữ liệu'}</button>
+        {pv && <button className="primary" disabled={!!busy || !sel.size} onClick={apply} data-testid="t12-repair-apply">{busy === 'apply' ? 'Đang sửa…' : `Xác nhận sửa ${sel.size} đơn`}</button>}
+      </div>
+      {pv && (pv.items.length ? <div className="table-scroll"><table className="tbl small" data-testid="t12-repair-table"><thead><tr><th></th><th>Dòng</th><th>Đơn</th><th>Tracking</th><th>Xác minh</th><th>Ô</th><th>Giá trị cũ</th><th>Giá trị mới</th><th>URL Label</th><th>URL Mockup</th><th>Ghi chú</th></tr></thead>
+        <tbody>{pv.items.map(x => { const ch = x.changes.length ? x.changes : x.blockedChanges.length ? x.blockedChanges : [null]; return ch.map((c, i) => <tr key={`${x.orderId}-${i}`} className={x.verified ? '' : 'row-bad'}>
+          {i === 0 && <><td rowSpan={ch.length}><input type="checkbox" disabled={!x.verified || !x.changes.length} checked={sel.has(x.orderId)} onChange={e => { const n = new Set(sel); e.target.checked ? n.add(x.orderId) : n.delete(x.orderId); setSel(n); }} /></td>
+            <td rowSpan={ch.length}>{x.row}</td><td rowSpan={ch.length}>STT {x.stt}<br />{x.acc} · {x.buyer}</td><td rowSpan={ch.length} className="mono">{x.tracking}</td>
+            <td rowSpan={ch.length}>{x.verified ? <span className="ok-text">✓ Đã xác minh</span> : <span className="err-text">✗ {x.checks.filter(k => !k.ok).map(k => `${k.name}: ${k.detail}`).join('; ')}</span>}</td></>}
+          <td>{c ? c.letter : '—'}</td><td className="mono">{c ? c.old : ''}</td><td className="mono">{c ? (c.letter === 'Q' || c.letter === 'U' ? link(c.next) : String(c.next)) : x.changes.length ? '' : 'Không cần sửa'}</td>
+          {i === 0 && <><td rowSpan={ch.length} className="small">{link(x.labelUrl)}</td><td rowSpan={ch.length} className="small">{link(x.mockupUrl)}{x.mockupSource ? <div className="muted">Nguồn: {x.mockupSource}</div> : null}{x.sanPm ? <div className="muted">{x.sanPm}</div> : null}</td>
+            <td rowSpan={ch.length} className="small">{[...x.notes, x.qBackground ? `Nền Q hiện tại: ${bg(x.qBackground)}` : ''].filter(Boolean).join(' · ')}</td></>}
+        </tr>); })}</tbody></table>{pv.sanErr && <p className="err-text small">{pv.sanErr}</p>}</div> : <p className="muted small">Chưa có đơn nào được ứng dụng đồng bộ lên Poshmark US T12.</p>)}
+      {res && <div className="small" data-testid="t12-repair-result"><p>{res.ok ? '✓' : '✗'} Kết quả: {res.items?.map(r => `dòng ${r.row} (${r.letters.join(', ')}) ${r.ok ? 'OK' : 'cần kiểm tra'} · C hiển thị ${r.cFormatted ?? '—'} · nền Q ${bg(r.qBackground)}`).join(' | ')}</p>{res.backup && <p className="muted">Sao lưu ô trước khi sửa: {res.backup}</p>}</div>}
+    </div>
+  );
+}

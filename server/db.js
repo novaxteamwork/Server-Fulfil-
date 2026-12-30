@@ -35,6 +35,7 @@ export function migrate(db) {
 }
 
 export function tx(db, fn) {
+  if (db.isTransaction) return fn(); // lồng nhau → chạy trong giao dịch đang mở
   db.exec('BEGIN IMMEDIATE');
   try { const r = fn(); db.exec('COMMIT'); return r; }
   catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }

@@ -6,7 +6,10 @@ import { tx, getSetting } from './db.js';
 import { modeDir, ensureDir } from './config.js';
 import { sha256, isPdf, extractLabel, parseEmailOrders, findTracking, pdfText } from './pdf.js';
 import { labelFolderParts } from './drive.js';
+import { teamFoldersReady, ensureTeamFolders, folderFor } from './mt/drive.js';
+import { stampOrder, getTeam } from './mt/service.js';
 import { enqueueMockup } from './mockup/service.js';
+import { effectiveGmail, withTeamDrive, legacyConnection, getConnection } from './connections.js';
 import { splitLabels } from './crop.js';
 import { dateInTz, maDon, DEFAULT_TZ, DEFAULT_STATUS } from './logic.js';
 
@@ -28,6 +31,17 @@ export function identifyAccount(db, headers = {}) {
   return bySource.length === 1 ? bySource[0] : null;
 }
 
+// Snapshot Gmail/Drive/Sheets connection + nơi ghi tại thời điểm nhận đơn (đổi Gmail/Team sau này không đổi đơn cũ)
+function snapshotConnections(db, id, { account, team, inboundId, folder }) {
+  try {
+    const ib = inboundId ? db.prepare('SELECT gmail_connection_id g, gmail_message_id m FROM inbound_labels WHERE id = ?').get(inboundId) : null;
+    const leg = legacyConnection(db)?.id || null;
+    db.prepare('UPDATE orders SET gmail_connection_id = ?, drive_connection_id = ?, sheets_connection_id = ?, source_email = ?, gmail_message_id = ?, drive_folder_id = ?, spreadsheet_id = ?, worksheet_gid = ? WHERE id = ?')
+      .run(ib?.g || (ib?.m ? leg : null), team?.drive_connection_id || leg, team?.sheets_connection_id || leg, account?.source_email || null, ib?.m || null, folder || null,
+        team?.dest_active ? team.sheet_spreadsheet_id : null, team?.dest_active ? team.sheet_gid : null, id);
+  } catch { /* DB chưa migration v7 */ }
+}
+
 function storePdf(mode, hash, buf, suffix = '') {
   const dir = ensureDir(path.join(modeDir(mode), 'labels'));
   const p = path.join(dir, `${hash}${suffix}.pdf`);
@@ -36,9 +50,9 @@ function storePdf(mode, hash, buf, suffix = '') {
 }
 
 function logInbound(db, row) {
-  const r = db.prepare(`INSERT INTO inbound_labels(source, gmail_message_id, attachment_id, received_at, from_addr, to_addr, subject, account_id, filename, pdf_hash, status, message, order_id, extracted, local_path, retries, created_at)
-    VALUES (@source, @gmail_message_id, @attachment_id, @received_at, @from_addr, @to_addr, @subject, @account_id, @filename, @pdf_hash, @status, @message, @order_id, @extracted, @local_path, @retries, @created_at)`).run({
-    source: row.source, gmail_message_id: row.gmail_message_id ?? null, attachment_id: row.attachment_id ?? null, received_at: row.received_at,
+  const r = db.prepare(`INSERT INTO inbound_labels(source, gmail_connection_id, gmail_message_id, attachment_id, received_at, from_addr, to_addr, subject, account_id, filename, pdf_hash, status, message, order_id, extracted, local_path, retries, created_at)
+    VALUES (@source, @gmail_connection_id, @gmail_message_id, @attachment_id, @received_at, @from_addr, @to_addr, @subject, @account_id, @filename, @pdf_hash, @status, @message, @order_id, @extracted, @local_path, @retries, @created_at)`).run({
+    source: row.source, gmail_connection_id: row.gmail_connection_id ?? null, gmail_message_id: row.gmail_message_id ?? null, attachment_id: row.attachment_id ?? null, received_at: row.received_at,
     from_addr: row.from_addr ?? null, to_addr: row.to_addr ?? null, subject: row.subject ?? null, account_id: row.account_id ?? null,
     filename: row.filename ?? null, pdf_hash: row.pdf_hash ?? null, status: row.status, message: row.message ?? null, order_id: row.order_id ?? null,
     extracted: row.extracted ? JSON.stringify(row.extracted) : null, local_path: row.local_path ?? null, retries: row.retries ?? 0, created_at: now(),
@@ -58,7 +72,7 @@ export async function processInbound(ctx, input) {
   const tz = getSetting(db, 'timezone', DEFAULT_TZ);
   const receivedAt = input.receivedAt instanceof Date ? input.receivedAt : new Date(input.receivedAt || Date.now());
   const base = {
-    source: input.source, gmail_message_id: input.gmailMessageId, attachment_id: input.attachmentId, received_at: receivedAt.toISOString(),
+    source: input.source, gmail_connection_id: input.gmailConnectionId || null, gmail_message_id: input.gmailMessageId, attachment_id: input.attachmentId, received_at: receivedAt.toISOString(),
     from_addr: input.headers?.from, to_addr: input.headers?.to || input.headers?.['delivered-to'], subject: input.headers?.subject, filename: input.filename,
     retries: input.retries || 0,
   };
@@ -69,7 +83,9 @@ export async function processInbound(ctx, input) {
 
   // 1) Chống trùng cả file: Gmail Message ID + Attachment ID
   if (input.gmailMessageId) {
-    const prev = db.prepare(`SELECT order_id FROM inbound_labels WHERE gmail_message_id = ? AND attachment_id IS ? AND status IN ${OK_STATUSES} LIMIT 1`).get(input.gmailMessageId, input.attachmentId ?? null);
+    // Message ID chỉ duy nhất trong MỘT hộp thư → chống trùng theo (Gmail connection, Message ID); bản ghi cũ (NULL) = Gmail cũ
+    const leg = legacyConnection(db)?.id || '';
+    const prev = db.prepare(`SELECT order_id FROM inbound_labels WHERE gmail_message_id = ? AND attachment_id IS ? AND COALESCE(gmail_connection_id, ?) = ? AND status IN ${OK_STATUSES} LIMIT 1`).get(input.gmailMessageId, input.attachmentId ?? null, leg, input.gmailConnectionId || leg);
     if (prev) return dup(db, base, prev.order_id, 'Trùng Gmail Message ID / Attachment ID');
   }
   // 2) Chống trùng cả file: hash PDF gốc (đã xử lý trước đó)
@@ -92,7 +108,15 @@ export async function processInbound(ctx, input) {
   if (!account.enabled) {
     return { status: 'needs_review', message: `Tài khoản ${account.acc_name} đang tắt`, inboundId: logInbound(db, { ...base, status: 'needs_review', message: `Tài khoản ${account.acc_name} đang tắt — bật tài khoản hoặc duyệt tay` }) };
   }
-  if (input.source === 'gmail' && !input.accountId && receivedAt < new Date(account.activation_time)) {
+  // Gmail nhận ≠ Gmail được gán cho Account (vd. Account NovaX xuất hiện ở Gmail mới khi chưa chuyển) → Cần kiểm tra, không tự định tuyến
+  if (input.gmailConnectionId && !input.accountId) {
+    const eg = effectiveGmail(db, account);
+    if (eg && eg !== input.gmailConnectionId) {
+      const msg = `Account ${account.acc_name} được gán Gmail "${getConnection(db, eg)?.display_name || eg}" nhưng email đến từ Gmail "${getConnection(db, input.gmailConnectionId)?.display_name || input.gmailConnectionId}" — kiểm tra iCloud Rule / chuyển Gmail`;
+      return { status: 'needs_review', message: msg, inboundId: logInbound(db, { ...base, status: 'needs_review', message: msg }) };
+    }
+  }
+  if (input.source === 'gmail' && !input.accountId && !input.allowBeforeActivation && receivedAt < new Date(account.activation_time)) {
     return { status: 'ignored', message: 'Email trước thời điểm kích hoạt tài khoản', inboundId: logInbound(db, { ...base, status: 'ignored', message: 'Email nhận trước thời điểm kích hoạt — bỏ qua' }) };
   }
   db.prepare('UPDATE accounts SET last_received_at = ? WHERE id = ?').run(receivedAt.toISOString(), account.id);
@@ -168,10 +192,12 @@ function dup(db, base, orderId, why) {
 
 // Xử lý MỘT nhãn: ghép với khối đơn trong email theo tracking (mã vạch) → chống trùng → Drive → tạo/cập nhật đơn
 async function processLabel(ctx, { inboundId, account, lab, ex, emailOrders, single, buyerOverride, receivedAt, tz, dateOverride, source }) {
-  const { db, drive, mode } = ctx;
+  const { db, mode } = ctx;
   const page = lab.page;
   // Ghép nhãn ↔ đơn. Thứ tự trang PDF có thể KHÁC thứ tự đơn trong email → chỉ ghép theo tracking.
   let block = lab.tracking ? emailOrders.find(b => b.tracking === lab.tracking) : null;
+  // Mã vạch đọc dư tiền tố (vd. 4 số ZIP+4 '9351' + tracking 22 số) → khớp nếu tracking trong email là phần đuôi; dùng tracking của email
+  if (!block && lab.tracking) { const hit = emailOrders.filter(b => b.tracking && b.tracking.length >= 20 && lab.tracking.length > b.tracking.length && lab.tracking.endsWith(b.tracking)); if (hit.length === 1) { block = hit[0]; lab.tracking = hit[0].tracking; } }
   if (!block && single && emailOrders.length <= 1) block = emailOrders[0] || null;
   if (!block && !single && !lab.tracking) {
     return { status: 'needs_review', page, message: `Nhãn trang ${page}: không đọc được mã vạch nên không ghép được với đơn trong email` };
@@ -211,7 +237,17 @@ async function processLabel(ctx, { inboundId, account, lab, ex, emailOrders, sin
   const uid = newUid();
   const md = maDon(account.acc_name, L.buyerId, date);
   const stem = md || `${account.acc_name}_${uid}`;
-  const folder = await drive.ensurePath(labelFolderParts(date));
+  // Team được xác định TRƯỚC khi upload (Account → Team tại thời điểm nhận đơn); Account chưa có Team → thư mục chung cũ, không vào thư mục Team nào
+  const team = account.team_id ? getTeam(db, account.team_id) : null;
+  // Drive đúng của Team (connection riêng). Team dùng Drive khác nhưng chưa kiểm tra thư mục → KHÔNG upload (tránh nhầm Drive)
+  const dctx = withTeamDrive(ctx, team);
+  if (dctx.driveDisabled) return { ...info, status: 'needs_review', message: `Team ${team.name}: Upload Google Drive của Google Account này đang TẮT — chưa upload nhãn` };
+  if (dctx !== ctx && !teamFoldersReady(db, team)) { // Team dùng Drive riêng mà chưa có thư mục → TỰ tạo thư mục trên Drive của CHÍNH Account đó (không bao giờ Drive NovaX)
+    try { await ensureTeamFolders(dctx, team, { auto: true }); Object.assign(team, getTeam(db, team.id)); }
+    catch (e) { return { ...info, status: 'needs_review', message: `Team ${team.name}: chưa tạo được thư mục Drive — ${e.message}` }; }
+  }
+  const drive = dctx.drive;
+  const folder = await folderFor(dctx, { kind: 'label', isoDate: date, team, accName: account.acc_name });
   const sameMd = md ? db.prepare("SELECT 1 FROM orders o WHERE o.deleted_at IS NULL AND o.acc_name = ? AND o.date = ? AND REPLACE(o.buyer_id, '_', '') = ?").get(account.acc_name, date, L.buyerId.replace(/_/g, '')) : null;
   let filename = `${stem}_V1.pdf`;
   if (sameMd || await drive.exists(folder, filename)) filename = `${stem}_${uid}_V1.pdf`;
@@ -223,6 +259,8 @@ async function processLabel(ctx, { inboundId, account, lab, ex, emailOrders, sin
       VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)`).run(uid, stt, date, account.team, account.seller, account.acc_name, L.buyerId || '', L.earning ?? null,
       DEFAULT_STATUS, up.link, L.tracking || '', account.id, L.orderId || null, source, L.saleDate || null, L.items ? JSON.stringify(L.items) : null, now(), now());
     const id = Number(ins.lastInsertRowid);
+    stampOrder(db, id, account); // snapshot Team/Seller — đổi mapping sau này không đổi đơn này
+    snapshotConnections(db, id, { account, team, inboundId, folder });
     db.prepare('INSERT INTO label_versions(order_id, version, drive_file_id, drive_link, filename, pdf_hash, local_path, tracking, active, inbound_id, created_at) VALUES (?,1,?,?,?,?,?,?,1,?,?)')
       .run(id, up.id, up.link, filename, lab.contentHash, localPath, L.tracking || null, inboundId, now());
     // Mockup MT: chỉ đơn MỚI từ email — tải ảnh sản phẩm chạy nền, không chặn xử lý nhãn
@@ -234,11 +272,15 @@ async function processLabel(ctx, { inboundId, account, lab, ex, emailOrders, sin
 }
 
 async function addVersion(ctx, { existing, lab, L, inboundId, receivedAt, tz }) {
-  const { db, drive, mode } = ctx;
+  const { db, mode } = ctx;
   const last = db.prepare('SELECT * FROM label_versions WHERE order_id = ? ORDER BY version DESC LIMIT 1').get(existing.id);
   const version = (last?.version || 0) + 1;
   const stem = last ? last.filename.replace(/_V\d+\.pdf$/i, '') : (maDon(existing.acc_name, existing.buyer_id, existing.date) || `${existing.acc_name}_${existing.uid}`);
-  const folder = await drive.ensurePath(labelFolderParts(existing.date || dateInTz(receivedAt, tz)));
+  const team = existing.team_id ? getTeam(db, existing.team_id) : null; // nhãn cập nhật đi theo Team của đơn (snapshot), không theo mapping mới
+  const dctx = existing.drive_connection_id ? withTeamDrive(ctx, { ...team, drive_connection_id: existing.drive_connection_id }) : withTeamDrive(ctx, team);
+  const drive = dctx.drive;
+  if (dctx.driveDisabled) throw Object.assign(new Error('Upload Google Drive của Google Account này đang TẮT'), { status: 400 });
+  const folder = await folderFor(dctx, { kind: 'label', isoDate: existing.date || dateInTz(receivedAt, tz), team, accName: existing.acc_name });
   let filename = `${stem}_V${version}.pdf`;
   if (await drive.exists(folder, filename)) filename = `${stem}_${existing.uid}_V${version}.pdf`;
   const up = await drive.upload(folder, filename, 'application/pdf', lab.pdf);
@@ -267,6 +309,7 @@ export async function reprocessInbound(ctx, inboundId, accountId, buyerId, { aut
   return processInbound(ctx, {
     source: row.source, gmailMessageId: row.gmail_message_id ? row.gmail_message_id : undefined, attachmentId: row.attachment_id ?? undefined,
     receivedAt: new Date(row.received_at), headers: { from: row.from_addr, to: row.to_addr, subject: row.subject }, filename: row.filename,
+    gmailConnectionId: row.gmail_connection_id || undefined, // giữ đúng Gmail nhận đơn khi duyệt lại
     pdf, accountId: accountId || row.account_id, buyerIdOverride: buyerId || undefined, body, emailOrders: ex.emailOrders || [],
     dateOverride: ex.forwardedDate || undefined, retries: auto ? (row.retries || 0) + 1 : 0,
   });

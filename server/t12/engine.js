@@ -1,6 +1,7 @@
 // Bộ máy đồng bộ MỘT CHIỀU: trang Order → Google Sheets "Poshmark US T12".
 // Độc lập hoàn toàn với Order 2027 (bảng sheet_sync riêng, cấu hình riêng, khoá ghi riêng); chỉ dùng chung
-// client Google Sheets + bộ giới hạn quota. Mọi lệnh ghi đi qua guardT12Requests() (bảo vệ D,H,N,U,Y,AD,AE).
+// client Google Sheets + bộ giới hạn quota. Mọi lệnh ghi đi qua guardT12Requests() (bảo vệ D,H,N,Y,AD,AE).
+import fs from 'node:fs';
 import path from 'node:path';
 import { getSetting, setSetting } from '../db.js';
 import { isConnected } from '../google.js';
@@ -10,6 +11,8 @@ import { quote, colIndex, colLetter, isoToSerial } from '../o27/a1.js';
 import { driveId } from '../logic.js';
 import * as C from './core.js';
 import { fakeT12 } from './fake.js';
+import { sanPmMockups } from './sanpm.js';
+import { legacyClause, legacyBlock } from '../legacyRoute.js';
 
 const now = () => new Date().toISOString();
 const KEY = 't12_settings';
@@ -112,6 +115,8 @@ function blockers(ctx, cfg) {
 }
 
 const orderRow = (db, id) => db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+// Mockup MT đã upload Drive (ảnh sản phẩm đầu tiên) — nguồn dự phòng khi orders.mockup_mt còn trống. Không tải/upload lại gì.
+export const mockupOf = (db, id) => db.prepare("SELECT mockup_front_drive_url u FROM mockups WHERE order_id = ? AND mockup_front_upload_status = 'uploaded' AND mockup_front_drive_url IS NOT NULL ORDER BY position, id LIMIT 1").get(id)?.u || '';
 const labelIds = (db, o) => [...new Set([driveId(o.label_url), ...db.prepare('SELECT drive_file_id FROM label_versions WHERE order_id = ?').all(o.id).map(r => r.drive_file_id)].filter(Boolean))];
 
 // ---------- Lập kế hoạch (Xem trước + trước mỗi lần ghi) ----------
@@ -133,6 +138,7 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
   for (const o of orders) {
     const p = { orderId: o.id, stt: o.stt, acc: o.acc_name, buyer: o.buyer_id, tracking: o.tracking, blocking: [...gb], kind: gb.length ? 'error' : null, schema, warnings: [], missing: [], row: null, cells: [], dupRows: [] };
     plans.push(p);
+    const lb = legacyBlock(db, o.id); if (lb) { p.blocking.push(lb); p.kind ||= 'review'; continue; }
     const r = rec(db, cfg, o.id);
     if (o.deleted_at) { p.blocking.push('Đơn đã bị xoá'); p.kind ||= 'error'; continue; }
     if (r && DONE.includes(r.status)) { p.skip = `Đã đồng bộ${r.destination_row_number ? ` (dòng ${r.destination_row_number})` : ''}`; continue; }
@@ -167,7 +173,7 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
     let retry = false;
     for (const p of targets) {
       const vals = got.get(p.row) || []; const o = orderRow(db, p.orderId);
-      const cp = C.cellPlanT12(o, { dv: C.dropdownsOf(vals), locked: lockedLetters(state, p.row), period: p.cand.month, target: { B: vals[colIndex('B')]?.userEnteredValue?.numberValue ?? vals[colIndex('B')]?.formattedValue ?? '' } });
+      const cp = C.cellPlanT12(o, { mockup: mockupOf(db, o.id), dv: C.dropdownsOf(vals), locked: lockedLetters(state, p.row), period: p.cand.month, target: { B: vals[colIndex('B')]?.userEnteredValue?.numberValue ?? vals[colIndex('B')]?.formattedValue ?? '' } });
       const dirty = [];
       for (const c of cp.cells) {
         const cell = vals[colIndex(c.letter)] || {};
@@ -206,11 +212,12 @@ function sameCell(planned, cell) {
   if ('numberValue' in a) { if (!('numberValue' in b) || Math.abs(a.numberValue - b.numberValue) > 1e-9) return false; }
   else if (b.stringValue !== a.stringValue) return false;
   if (planned.link && C.cellLink(cell) !== planned.link) return false;
+  if (planned.date && cell.userEnteredFormat?.numberFormat?.type !== 'DATE') return false;
   return true;
 }
 async function readRows(sheets, title, rows) {
   const r1 = Math.min(...rows), r2 = Math.max(...rows);
-  const g = await sheets.gridData([`${quote(title)}!A${r1}:AH${r2}`], 'sheets(data(rowData(values(userEnteredValue,formattedValue,hyperlink,userEnteredFormat(textFormat(link)),textFormatRuns(format(link))))))');
+  const g = await sheets.gridData([`${quote(title)}!A${r1}:AH${r2}`], 'sheets(data(rowData(values(userEnteredValue,formattedValue,hyperlink,userEnteredFormat(numberFormat,textFormat(link)),textFormatRuns(format(link))))))');
   const out = new Map(); (g.sheets[0].data[0].rowData || []).forEach((rw, i) => out.set(r1 + i, rw.values || [])); return out;
 }
 // 'match' | 'empty' | 'mixed'
@@ -259,8 +266,9 @@ export async function syncBatch(ctx, orderIds) {
     }
     if (!ok.length) return out;
     const reqs = ok.flatMap(p => C.buildRequests(state.sheetId, p.row, p.cells));
-    const vOf = p => ({ row: p.row, cells: Object.fromEntries(p.cells.filter(c => c.category === 'write' && c.uev).map(c => [c.letter, { uev: c.uev, link: c.link }])), protBefore: p.protBefore,
-      label: driveId(orderRow(db, p.orderId).label_url), tracking: C.normTracking(p.tracking), at: now() });
+    const vOf = p => ({ row: p.row, cells: Object.fromEntries(p.cells.filter(c => c.category === 'write' && c.uev).map(c => [c.letter, { uev: c.uev, link: c.link, ...(c.date ? { date: true } : {}) }])), protBefore: p.protBefore,
+      label: driveId(orderRow(db, p.orderId).label_url), tracking: C.normTracking(p.tracking), at: now(),
+      ...(p.cells.some(c => c.letter === 'U' && c.mockupPending) ? { mockupPending: true } : {}) });
     for (const p of ok) upsert(db, cfg, p.orderId, { status: 'writing', destination_row_number: p.row, verification_data: JSON.stringify(vOf(p)), last_error: null });
     invalidate();
     try { await t12Write(sheets, state.sheetId, reqs); }
@@ -318,6 +326,7 @@ export function enqueue(db, mode, orderIds, origin = 'manual') {
   const cfg = t12Settings(db, mode); const queued = [];
   for (const id of orderIds) {
     const o = orderRow(db, id); if (!o || o.deleted_at) continue;
+    if (legacyBlock(db, id)) continue; // đơn Team khác: không đưa vào hàng chờ Poshmark US T12
     const r = rec(db, cfg, id);
     if (r && (DONE.includes(r.status) || r.status === 'label_updated')) continue;
     upsert(db, cfg, id, { status: 'pending', origin: r?.origin === 'auto' ? 'auto' : origin, next_attempt_at: now(), retry_count: 0, last_error: null });
@@ -334,9 +343,10 @@ export function retryFailed(db, mode) {
 export function autoEnqueue(db, mode) {
   const cfg = t12Settings(db, mode);
   if (!cfg.auto_sync || !cfg.activated_at) return [];
+  const lc = legacyClause(db);
   const ids = db.prepare(`SELECT o.id FROM orders o WHERE o.deleted_at IS NULL AND o.created_at >= ? ${mode === 'live' ? "AND o.source <> 'demo'" : ''}
-    AND (o.label_url <> '' OR o.tracking <> '') AND NOT EXISTS (SELECT 1 FROM sheet_sync s WHERE s.module_name = ? AND s.local_order_id = o.id AND s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ?)`)
-    .all(cfg.activated_at, C.MODULE, cfg.spreadsheet_id, cfg.gid).map(r => r.id);
+    AND (o.label_url <> '' OR o.tracking <> '') AND NOT EXISTS (SELECT 1 FROM sheet_sync s WHERE s.module_name = ? AND s.local_order_id = o.id AND s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ?)${lc.sql}`)
+    .all(cfg.activated_at, C.MODULE, cfg.spreadsheet_id, cfg.gid, ...lc.args).map(r => r.id);
   return enqueue(db, mode, ids, 'auto');
 }
 // Poshmark cấp lại label cho đơn đã đồng bộ → chỉ cảnh báo, chờ người dùng xác nhận
@@ -365,7 +375,7 @@ export async function labelUpdateApply(ctx, orderId) {
     if (!pv.sameRow) { upsert(db, cfg, orderId, { status: 'review', last_error: `Dòng ${pv.row} không còn chứa đơn này (tracking/label khác) — không ghi` }); return { ok: false, message: 'Dòng trên Sheet không còn khớp đơn — chuyển Cần kiểm tra' }; }
     const st = await readState(ctx, cfg, { fresh: true });
     const cells = [];
-    if (pv.next.Q && driveId(pv.next.Q) && driveId(pv.next.Q) !== driveId(pv.current.Q)) cells.push({ letter: 'Q', category: 'write', uev: { stringValue: C.LABEL_TEXT }, link: pv.next.Q });
+    if (pv.next.Q && driveId(pv.next.Q) && driveId(pv.next.Q) !== driveId(pv.current.Q)) cells.push({ letter: 'Q', category: 'write', uev: { stringValue: pv.next.Q }, link: pv.next.Q });
     if (pv.next.AH && pv.next.AH !== pv.current.AH) cells.push({ letter: 'AH', category: 'write', uev: { stringValue: pv.next.AH } });
     const v = JSON.parse(rec(db, cfg, orderId).verification_data || '{}');
     if (cells.length) {
@@ -384,8 +394,10 @@ export async function labelUpdateApply(ctx, orderId) {
 // ---------- Trạng thái ----------
 export function statusMap(db, mode) {
   const cfg = t12Settings(db, mode); const m = {};
-  for (const r of db.prepare('SELECT local_order_id, status, destination_row_number, last_error, synced_at, origin FROM sheet_sync WHERE module_name = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ?').all(C.MODULE, cfg.spreadsheet_id, cfg.gid))
-    m[r.local_order_id] = { status: r.status, label: STATUS_LABEL[r.status], row: r.destination_row_number, error: r.last_error, synced_at: r.synced_at, origin: r.origin };
+  for (const r of db.prepare('SELECT local_order_id, status, destination_row_number, last_error, synced_at, origin, verification_data FROM sheet_sync WHERE module_name = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ?').all(C.MODULE, cfg.spreadsheet_id, cfg.gid)) {
+    let v = {}; try { v = JSON.parse(r.verification_data || '{}'); } catch { /* bỏ qua */ }
+    m[r.local_order_id] = { status: r.status, label: STATUS_LABEL[r.status], row: r.destination_row_number, error: r.last_error, synced_at: r.synced_at, origin: r.origin, ...(v.mockupPending ? { mockup: 'pending' } : {}) };
+  }
   return m;
 }
 export function stats(db, mode) {
@@ -401,11 +413,176 @@ export async function workerTick(ctx) {
   const { db, mode } = ctx; const cfg = t12Settings(db, mode);
   if (blockers(ctx, cfg).length) return [];
   const out = [];
+  try { await reconcileFromSheet(ctx); } catch (e) { if (!isUncertain(e) && e.status !== 429) console.error('[order-t12] đối chiếu Sheet:', e.message); }
   autoEnqueue(db, mode);
   detectLabelUpdates(db, mode);
   try { out.push(...await verifyPending(ctx)); } catch (e) { if (!isUncertain(e) && e.status !== 429) console.error('[order-t12] xác minh:', e.message); return out; }
   const due = db.prepare(`SELECT local_order_id id FROM sheet_sync WHERE module_name = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT 10`)
     .all(C.MODULE, cfg.spreadsheet_id, cfg.gid, now()).map(r => r.id);
   if (due.length) out.push(...await syncBatch(ctx, due));
+  try { out.push(...await mockupBackfill(ctx)); } catch (e) { if (!isUncertain(e) && e.status !== 429) console.error('[order-t12] bổ sung Mockup MT:', e.message); }
   return out;
+}
+
+// ---------- Đối chiếu: đơn chưa có bản ghi đồng bộ nhưng ĐÃ có trên Sheet (seller dán tay) → "Đã đồng bộ" ----------
+// Chỉ đọc Sheet + cập nhật trạng thái trong ứng dụng (origin 'sheet'); không ghi Sheet. Khớp theo tracking (AH) hoặc File ID label (Q).
+let lastRecon = 0;
+export async function reconcileFromSheet(ctx, { force = false } = {}) {
+  const { db, mode } = ctx; const cfg = t12Settings(db, mode);
+  if (!force && Date.now() - lastRecon < 300000) return [];
+  const ids = db.prepare(`SELECT o.id FROM orders o WHERE o.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM sheet_sync s WHERE s.module_name = ? AND s.local_order_id = o.id AND s.destination_spreadsheet_id = ? AND s.destination_worksheet_gid = ?)`).all(C.MODULE, cfg.spreadsheet_id, cfg.gid).map(r => r.id);
+  lastRecon = Date.now();
+  if (!ids.length) return [];
+  const A = (await readState(ctx, cfg)).analysis; const out = [];
+  for (const id of ids) {
+    const o = orderRow(db, id); const t = C.normTracking(o.tracking);
+    const hit = (t && A.byTracking.get(t)) || labelIds(db, o).map(x => A.byLabel.get(x)).find(Boolean);
+    if (!hit) continue;
+    const row = Math.min(...hit);
+    upsert(db, cfg, id, { status: 'synced', origin: 'sheet', destination_row_number: row, synced_at: now(), last_error: null, next_attempt_at: null, verification_data: JSON.stringify({ row, tracking: t || null, label: driveId(o.label_url), fromSheet: true, at: now() }) });
+    log(db, id, 'reconcile', true, `Đã có trên Poshmark US T12 (dòng ${row}, seller nhập) — đánh dấu Đã đồng bộ, không ghi Sheet`, [row]);
+    out.push({ orderId: id, status: 'skip', row });
+  }
+  return out;
+}
+
+// ---------- Mockup MT upload chậm → bổ sung ô U của dòng đã đồng bộ ----------
+// Chỉ đơn được đồng bộ SAU bản sửa này (verification_data.mockupPending). Xác minh đúng dòng (tracking / File ID label),
+// chỉ ghi U khi ô còn trống, không tạo dòng mới, không ghi ô nào khác, không đổi trạng thái đồng bộ.
+export async function mockupBackfill(ctx) {
+  const { db, mode, sheets } = ctx; const cfg = t12Settings(db, mode);
+  const due = db.prepare(`SELECT * FROM sheet_sync WHERE module_name = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND status = 'synced' AND verification_data LIKE '%"mockupPending":true%'`).all(C.MODULE, cfg.spreadsheet_id, cfg.gid)
+    .map(r => ({ r, v: JSON.parse(r.verification_data || '{}'), o: orderRow(db, r.local_order_id) }))
+    .map(x => ({ ...x, url: x.o ? C.mockupUrl(x.o, mockupOf(db, x.o.id)).url : null })).filter(x => x.v.row && x.url).slice(0, 10);
+  if (!due.length) return [];
+  return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {
+    const out = []; const st = await readState(ctx, cfg, { fresh: true });
+    const back = await readRows(sheets, st.title, due.map(x => x.v.row));
+    const save = (x, patch, msg, ok) => { const v = { ...x.v, ...patch }; delete v.mockupPending; upsert(db, cfg, x.r.local_order_id, { verification_data: JSON.stringify(v) }); log(db, x.r.local_order_id, 'mockup', ok, msg, [x.v.row]); out.push({ orderId: x.r.local_order_id, status: 'skip', message: msg }); };
+    const write = [];
+    for (const x of due) {
+      const vals = back.get(x.v.row) || [];
+      const ah = C.normTracking(vals[colIndex('AH')]?.formattedValue ?? vals[colIndex('AH')]?.userEnteredValue?.stringValue);
+      const q = driveId(C.cellLink(vals[colIndex('Q')]));
+      const same = (x.v.tracking && ah === x.v.tracking) || (!x.v.tracking && x.v.label && q === x.v.label);
+      if (!same) { save(x, { mockupNote: 'Dòng không còn khớp đơn' }, `Không bổ sung Mockup MT: dòng ${x.v.row} không còn khớp đơn (tracking/label)`, false); continue; }
+      if (vals[colIndex('U')]?.userEnteredValue) { save(x, { mockupNote: 'U đã có dữ liệu' }, `Không ghi U dòng ${x.v.row}: ô đã có dữ liệu (seller nhập) — giữ nguyên`, true); continue; }
+      write.push(x);
+    }
+    if (!write.length) return out;
+    await t12Write(sheets, st.sheetId, write.map(x => C.repairRequest(st.sheetId, x.v.row, 'U', x.url)));
+    invalidate();
+    const after = await readRows(sheets, st.title, write.map(x => x.v.row));
+    for (const x of write) {
+      const ok = C.cellLink((after.get(x.v.row) || [])[colIndex('U')]) === x.url;
+      save(x, ok ? { cells: { ...x.v.cells, U: { uev: { stringValue: x.url }, link: x.url } } } : { mockupNote: 'Đọc lại U không khớp' }, ok ? `Đã bổ sung Mockup MT vào U${x.v.row}` : `Đọc lại U${x.v.row} không khớp — cần kiểm tra`, ok);
+    }
+    return out;
+  });
+}
+
+// ---------- Sửa một lần các đơn đã đồng bộ theo định dạng cũ (Q "PDF", C thiếu định dạng ngày, U trống) ----------
+const RAW_FIELDS = 'sheets(data(rowData(values(userEnteredValue,formattedValue,hyperlink,textFormatRuns,userEnteredFormat,effectiveFormat(backgroundColor,textFormat,horizontalAlignment,numberFormat)))))';
+const blank = v => !v?.userEnteredValue || (('stringValue' in v.userEnteredValue) && !String(v.userEnteredValue.stringValue).trim());
+
+export async function repairPreview(ctx) {
+  const { db, mode, sheets } = ctx; const cfg = t12Settings(db, mode);
+  const recs = db.prepare(`SELECT * FROM sheet_sync WHERE module_name = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND status = 'synced' AND destination_row_number IS NOT NULL AND COALESCE(origin, '') <> 'sheet' ORDER BY destination_row_number`).all(C.MODULE, cfg.spreadsheet_id, cfg.gid);
+  if (!recs.length) return { items: [], sheetUrl: null };
+  const st = await readState(ctx, cfg, { fresh: true });
+  const rows = recs.map(r => r.destination_row_number); const r1 = Math.min(...rows), r2 = Math.max(...rows);
+  if (r2 - r1 > 2000) throw new Error('Các dòng cần kiểm tra cách nhau quá xa — liên hệ hỗ trợ');
+  const g = await sheets.gridData([`${quote(st.title)}!A${r1}:AH${r2}`], RAW_FIELDS);
+  const got = g.sheets[0].data[0].rowData || [];
+  let san = new Map(); let sanErr = null;
+  try { san = await sanPmMockups(ctx, recs.map(r => r.local_order_id)); } catch (e) { sanErr = `Không đọc được SAN PM để đối chiếu: ${e.message}`; }
+  const items = [];
+  for (const r of recs) {
+    const row = r.destination_row_number; const vals = got[row - r1]?.values || []; const o = orderRow(db, r.local_order_id);
+    if (!o || o.deleted_at) { items.push({ orderId: r.local_order_id, row, verified: false, checks: [{ name: 'Đơn cục bộ', ok: false, detail: 'Không tìm thấy / đã xoá' }], changes: [], blockedChanges: [], notes: [] }); continue; }
+    const at = L => vals[colIndex(L)] || {};
+    const checks = []; const ck = (name, ok, detail) => checks.push({ name, ok, detail });
+    const shTrk = C.normTracking(at('AH').formattedValue); const trk = C.normTracking(o?.tracking);
+    ck('Tracking (AH)', !!trk && shTrk === trk, shTrk || '(trống)');
+    ck('Tên acc (F)', String(at('F').formattedValue || '').trim().toLowerCase() === String(o?.acc_name || '').trim().toLowerCase(), at('F').formattedValue || '(trống)');
+    ck('Buyer (G)', String(at('G').formattedValue || '').trim().toLowerCase() === String(o?.buyer_id || '').trim().toLowerCase(), at('G').formattedValue || '(trống)');
+    const qLink = C.cellLink(at('Q')); const ids = o ? labelIds(db, o) : [];
+    ck('Label File ID (Q)', !!driveId(qLink) && ids.includes(driveId(qLink)), driveId(qLink) || '(không có liên kết)');
+    let hints = []; try { hints = JSON.parse(o?.item_hints || '[]'); } catch { /* bỏ qua */ }
+    const verified = checks.every(c => c.ok);
+    const changes = []; const notes = [];
+    if (hints.length > 1) notes.push(`Đơn có ${hints.length} sản phẩm — Mockup MT dùng ảnh sản phẩm đầu tiên`);
+    // C: chỉ sửa định dạng khi serial đúng ngày của đơn
+    const serial = at('C').userEnteredValue?.numberValue; const want = isoToSerial(o?.sale_date || o?.date);
+    const cFmt = at('C').userEnteredFormat?.numberFormat;
+    if (cFmt?.type === 'DATE') notes.push('C đã đúng định dạng ngày');
+    else if (Number.isFinite(serial) && serial === want) changes.push({ letter: 'C', old: String(at('C').formattedValue ?? serial), next: (o.sale_date || o.date).split('-').reverse().join('/'), note: 'Chỉ đặt định dạng ngày d/m/yyyy — giữ nguyên giá trị' });
+    else notes.push(`C = ${at('C').formattedValue ?? '(trống)'} không khớp ngày đơn — không sửa`);
+    // Q: giữ nguyên URL + File ID của liên kết đang có (chính là file label của đơn)
+    const qText = at('Q').userEnteredValue?.stringValue ?? at('Q').formattedValue ?? '';
+    const labelUrl = DRIVE_OK(o?.label_url) && driveId(o.label_url) === driveId(qLink) ? o.label_url : qLink;
+    if (at('Q').userEnteredValue?.formulaValue) notes.push('Q là công thức — không sửa');
+    else if (driveId(qLink) && qText !== qLink) changes.push({ letter: 'Q', old: qText || '(trống)', next: labelUrl, note: 'Hiển thị nguyên URL Drive, chữ xanh gạch chân, căn trái' });
+    else if (qText === qLink) notes.push('Q đã là URL đầy đủ');
+    // U: chỉ điền khi ô trống. Ưu tiên DB; thiếu thì lấy URL thật trong AB của SAN PM (đã khớp tracking)
+    const sp = san.get(r.local_order_id); const dbU = o ? C.mockupUrl(o, mockupOf(db, o.id)).url : null;
+    const spOk = sp && trk && sp.tracking.includes(trk);
+    let mk = dbU, mkSrc = dbU ? 'database' : '';
+    if (!mk && spOk && sp.url) { mk = sp.url; mkSrc = `SAN PM AB${sp.row}`; }
+    const sanMatch = sp ? (spOk ? (sp.url ? (dbU ? (driveId(sp.url) === driveId(dbU) ? `khớp SAN PM AB${sp.row}` : `KHÁC SAN PM AB${sp.row}`) : `lấy từ SAN PM AB${sp.row}`) : `SAN PM AB${sp.row} trống`) : `SAN PM dòng ${sp.row}: tracking không khớp — bỏ qua`) : (mode === 'live' ? 'Không có dòng SAN PM đối chiếu' : '');
+    if (!blank(at('U'))) notes.push('U đã có dữ liệu — giữ nguyên (không ghi đè)');
+    else if (mk) changes.push({ letter: 'U', old: '(trống)', next: mk, note: `Mockup MT từ ${mkSrc}` });
+    else notes.push('Chưa có Mockup MT trên Drive — để trống U');
+    if (dbU && sp?.url && spOk && driveId(sp.url) !== driveId(dbU)) notes.push('Ảnh trong database khác ảnh ở SAN PM AB — kiểm tra trước khi sửa');
+    // L (Earning): chỉ điền ô còn trống, số từ email; ô có công thức/dữ liệu seller → giữ nguyên; vùng khoá → bỏ qua
+    const earn = Number(o.earning);
+    if (at('L').userEnteredValue) notes.push('L đã có dữ liệu — giữ nguyên');
+    else if (o.earning === null || o.earning === '' || !Number.isFinite(earn)) notes.push('Đơn chưa có Earning');
+    else if (lockedLetters(st, row).has('L')) notes.push('L đang bị khoá trên Sheet (tài khoản không có quyền sửa)');
+    else changes.push({ letter: 'L', old: '(trống)', next: Math.round(earn * 100) / 100, note: 'Earning từ email' });
+    items.push({ orderId: r.local_order_id, stt: o?.stt, row, tracking: trk, acc: o?.acc_name, buyer: o?.buyer_id, verified, checks, changes: verified ? changes : [], blockedChanges: verified ? [] : changes, notes,
+      labelUrl, mockupUrl: mk || '', mockupSource: mkSrc, sanPm: sanMatch, qBackground: at('Q').effectiveFormat?.backgroundColor || null, raw: { C: at('C'), Q: at('Q'), U: at('U') } });
+  }
+  return { items, sanErr, sheet: st.title, sheetId: st.sheetId };
+}
+const DRIVE_OK = u => C.DRIVE_URL_RE.test(String(u || ''));
+
+export async function repairApply(ctx, orderIds) {
+  const { db, mode, sheets } = ctx; const cfg = t12Settings(db, mode);
+  return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {
+    const pv = await repairPreview(ctx); // đọc lại ngay trước khi sửa
+    const want = new Set(orderIds.map(Number));
+    const items = pv.items.filter(x => want.has(x.orderId) && x.verified && x.changes.length);
+    if (!items.length) return { ok: false, message: 'Không có đơn đã xác minh nào cần sửa', items: [] };
+    // Sao lưu giá trị + định dạng các ô bị ảnh hưởng
+    const dir = path.join(modeDir(mode), '..', 'backups'); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `t12-repair-${now().replace(/[-:.]/g, '').slice(0, 15)}.json`);
+    fs.writeFileSync(file, JSON.stringify({ spreadsheetId: cfg.spreadsheet_id, gid: cfg.gid, sheet: pv.sheet, at: now(), items: items.map(x => ({ orderId: x.orderId, row: x.row, tracking: x.tracking, changes: x.changes, before: x.raw })) }, null, 1), { mode: 0o600 });
+    const reqs = items.flatMap(x => x.changes.map(c => C.repairRequest(pv.sheetId, x.row, c.letter, c.next)));
+    await t12Write(sheets, pv.sheetId, reqs);
+    invalidate();
+    const back = await sheets.gridData([`${quote(pv.sheet)}!A${Math.min(...items.map(x => x.row))}:AH${Math.max(...items.map(x => x.row))}`], RAW_FIELDS);
+    const r1 = Math.min(...items.map(x => x.row)); const got = back.sheets[0].data[0].rowData || [];
+    const res = [];
+    for (const x of items) {
+      const vals = got[x.row - r1]?.values || []; const at = L => vals[colIndex(L)] || {};
+      const okC = !x.changes.some(c => c.letter === 'C') || at('C').userEnteredFormat?.numberFormat?.type === 'DATE';
+      const okQ = !x.changes.some(c => c.letter === 'Q') || (at('Q').userEnteredValue?.stringValue === x.changes.find(c => c.letter === 'Q').next && C.cellLink(at('Q')) === x.changes.find(c => c.letter === 'Q').next);
+      const okU = !x.changes.some(c => c.letter === 'U') || C.cellLink(at('U')) === x.changes.find(c => c.letter === 'U').next;
+      const okL = !x.changes.some(c => c.letter === 'L') || at('L').userEnteredValue?.numberValue === x.changes.find(c => c.letter === 'L').next;
+      const ok = okC && okQ && okU && okL;
+      const r = rec(db, cfg, x.orderId); const v = JSON.parse(r?.verification_data || '{}'); v.cells ||= {};
+      for (const c of x.changes) {
+        if (c.letter === 'Q') v.cells.Q = { uev: { stringValue: c.next }, link: c.next };
+        if (c.letter === 'U') v.cells.U = { uev: { stringValue: c.next }, link: c.next };
+        if (c.letter === 'C' && v.cells.C) v.cells.C.date = true;
+        if (c.letter === 'L') v.cells.L = { uev: { numberValue: c.next } };
+      }
+      v.repairedAt = now();
+      db.prepare('UPDATE sheet_sync SET verification_data = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(v), now(), r.id); // không đổi trạng thái đồng bộ
+      log(db, x.orderId, 'repair', ok, `Sửa dòng ${x.row}: ${x.changes.map(c => c.letter).join(', ')}${ok ? '' : ' — đọc lại không khớp, cần kiểm tra'}`, [x.row]);
+      res.push({ orderId: x.orderId, row: x.row, ok, letters: x.changes.map(c => c.letter), qBackground: at('Q').effectiveFormat?.backgroundColor || null, cFormatted: at('C').formattedValue });
+    }
+    return { ok: res.every(r => r.ok), backup: file, items: res };
+  });
 }

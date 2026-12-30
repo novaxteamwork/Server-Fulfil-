@@ -15,16 +15,19 @@ import { authUrl, exchangeCode, isConnected, oauthConfig, accessToken } from './
 import { ocrAvailable } from './pdf.js';
 import { cropAvailable, barcodeAvailable } from './crop.js';
 import { mountO27, startO27Worker } from './o27/routes.js';
-import { mountT12, startT12Worker } from './t12/routes.js';
+// Luồng Order (trang Order + đồng bộ Poshmark US T12) đã gỡ theo yêu cầu: code t12/ giữ lại nhưng không mount route, không chạy worker.
+import { mountMT, startMTWorker } from './mt/routes.js';
 import { localImagePath } from './mockup/service.js';
 import { hasSheetsScope } from './o27/sheets.js';
+import { mountConnections, oauthCallback, startGmailScheduler, startOAuth } from './connRoutes.js';
+import { ensureConnections } from './connections.js';
 
 const app = express();
 const REDIRECT = `http://127.0.0.1:${PORT}/oauth/callback`;
 const now = () => new Date().toISOString();
 
 function ctx() { const mode = currentMode(); const db = openDb(mode); return { mode, db, drive: driveFor(mode, db) }; }
-for (const m of ['demo', 'live']) defaultSettings(openDb(m));
+for (const m of ['demo', 'live']) { defaultSettings(openDb(m)); ensureConnections(openDb(m)); }
 
 // ---------- Bảo mật ----------
 app.disable('x-powered-by');
@@ -42,7 +45,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '5mb' }));
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 20 } });
-const wrap = fn => (req, res) => Promise.resolve(fn(req, res)).catch(e => { console.error(e); res.status(e.status && e.status < 600 ? e.status : 400).json({ error: e.message || String(e) }); });
+const wrap = fn => (req, res) => Promise.resolve().then(() => fn(req, res)).catch(e => { console.error(e); res.status(e.status && e.status < 600 ? e.status : 400).json({ error: e.message || String(e) }); });
 
 // ---------- Trạng thái chung ----------
 function settingsOf(db) {
@@ -257,7 +260,13 @@ app.patch('/api/accounts/:id', wrap((req, res) => {
   if (keys.length) db.prepare(`UPDATE accounts SET ${keys.map(k => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...b, id: req.params.id });
   res.json({ ok: true });
 }));
-app.delete('/api/accounts/:id', wrap((req, res) => { const { db } = ctx(); db.prepare('DELETE FROM accounts WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
+// Account đã có đơn/lịch sử → archive (không xoá vĩnh viễn); Account trống chưa dùng → xoá
+app.delete('/api/accounts/:id', wrap((req, res) => {
+  const { db } = ctx(); const id = req.params.id;
+  const used = db.prepare('SELECT 1 FROM orders WHERE account_id = ? UNION SELECT 1 FROM inbound_labels WHERE account_id = ? UNION SELECT 1 FROM account_assignment_history WHERE account_id = ? LIMIT 1').get(id, id, id);
+  if (used) db.prepare('UPDATE accounts SET archived_at = ?, enabled = 0 WHERE id = ?').run(now(), id); else db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+  res.json({ ok: true, archived: !!used });
+}));
 
 // ---------- Settings ----------
 app.get('/api/settings', wrap((req, res) => res.json(settingsOf(ctx().db))));
@@ -287,12 +296,10 @@ app.put('/api/settings', wrap((req, res) => {
 }));
 
 // ---------- Google OAuth (Live) ----------
-app.get('/api/google/auth', wrap((req, res) => { const { mode, db } = ctx(); if (mode !== 'live') throw new Error('Chỉ dùng trong chế độ Live'); res.redirect(authUrl(db, REDIRECT)); }));
+app.get('/api/google/auth', wrap((req, res) => { const { mode, db } = ctx(); if (mode !== 'live') throw new Error('Chỉ dùng trong chế độ Live'); res.redirect(startOAuth(db, res, REDIRECT, null)); }));
 app.get('/oauth/callback', wrap(async (req, res) => {
   const db = openDb('live');
-  if (req.query.error) return res.redirect('/settings?google=error');
-  await exchangeCode(db, String(req.query.code || ''), String(req.query.state || ''), REDIRECT);
-  res.redirect('/settings?google=connected');
+  await oauthCallback(db, req, res, REDIRECT); // state → connection; email không khớp → không lưu token
 }));
 app.post('/api/google/disconnect', wrap((req, res) => { const db = openDb('live'); setSetting(db, 'google_tokens', null); res.json({ ok: true }); }));
 // Token ngắn hạn cho Google Picker (chọn file Drive có cấp quyền, phù hợp scope drive.file)
@@ -314,7 +321,8 @@ app.post('/api/export', wrap(async (req, res) => {
 }));
 
 mountO27(app, ctx, wrap);
-mountT12(app, ctx, wrap);
+mountMT(app, ctx, wrap);
+mountConnections(app, ctx, wrap, REDIRECT);
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Không tìm thấy API' }));
 
@@ -328,16 +336,10 @@ app.get('*', (req, res) => {
 });
 
 // ---------- Đồng bộ Gmail định kỳ (Live) ----------
-let lastPoll = 0;
-setInterval(async () => {
-  try {
-    const c = ctx(); if (c.mode !== 'live' || !isConnected(c.db)) return;
-    if (Date.now() - lastPoll < getSetting(c.db, 'poll_minutes', 5) * 60000) return;
-    lastPoll = Date.now(); const r = await syncGmail(c); console.log('[auto-sync]', r.message);
-  } catch (e) { console.error('[auto-sync]', e.message); }
-}, 30000).unref();
+// Một worker cho mỗi Gmail connection đang bật theo dõi (NovaX giữ nguyên truy vấn/cursor cũ) — thay vòng lặp đơn cũ, không chạy song song hai vòng
+startGmailScheduler(ctx);
 
 startO27Worker(ctx);
-startT12Worker(ctx);
+startMTWorker(ctx);
 
 app.listen(PORT, HOST, () => console.log(`\n  POD Order Manager đang chạy: http://localhost:${PORT}  (chế độ: ${currentMode()})\n`));

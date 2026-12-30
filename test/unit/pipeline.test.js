@@ -188,3 +188,13 @@ test('Lỗi mạng khi tải lên Drive → tự thử lại khi đồng bộ, k
     assert.equal((await retryTransient(ctx)).length, 0);
   } finally { ctx.drive.upload = realUpload; }
 });
+
+test('Mã vạch USPS: 420+ZIP+4 có 4 số cuối bắt đầu 92–95 không bị dính vào tracking (lỗi đơn thiếu ID Cus.)', { skip: !fs.existsSync('.venv/bin/python') && 'chưa có .venv' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const code = `import importlib.util,json,sys
+s=importlib.util.spec_from_file_location('c','tools/crop_label.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+print(json.dumps([m.tracking_from_payloads([{'type':'x','payload':p}]) for p in json.loads(sys.argv[1])]))`;
+  const cases = ['420801179351\x1d9434650110837082933228', '4208011793519434650110837082933228', '420017721259\x1d9434650110837083144265', '420900019400111899223100000001'];
+  const out = JSON.parse(execFileSync('.venv/bin/python', ['-I', '-c', code, JSON.stringify(cases)]).toString());
+  assert.deepEqual(out, ['9434650110837082933228', '9434650110837082933228', '9434650110837083144265', '9400111899223100000001']);
+});

@@ -129,3 +129,5 @@ data/     demo/ · live/ (CSDL SQLite, nhãn PDF, Drive mô phỏng, cache ảnh
 - Không gửi đơn sang API nhà in (theo yêu cầu phiên bản này).
 
 - Đồng bộ trang Order → Google Sheets "Poshmark US T12": xem [docs/ORDER_T12.md](docs/ORDER_T12.md)
+- **POD Central — quản trị nhiều Team** (Dashboard, Teams, Sellers, Accounts, All Orders, Sync Center): xem [docs/MULTI_TEAM_GUIDE.md](docs/MULTI_TEAM_GUIDE.md), [docs/TEAM_SETUP.md](docs/TEAM_SETUP.md), [docs/ACCOUNT_MAPPING.md](docs/ACCOUNT_MAPPING.md), [docs/GOOGLE_SHEETS_ROUTING.md](docs/GOOGLE_SHEETS_ROUTING.md), [docs/SYNC_CENTER.md](docs/SYNC_CENTER.md), [docs/MIGRATION_AND_BACKUP.md](docs/MIGRATION_AND_BACKUP.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+- E2E giao diện Multi-Team (chỉ server Demo cô lập): `BASE_URL=http://localhost:5190 node test/e2e/multiteam.mjs`

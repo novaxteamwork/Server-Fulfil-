@@ -1,28 +1,32 @@
-// Mẫu SAN PM: cấu hình cột A:AG + định dạng + dropdown + công thức.
+// Mẫu SAN PM: cấu hình cột A:AM + định dạng + dropdown + công thức.
 // - Mặc định lấy theo đặc tả (version "spec-default").
 // - "Đọc mẫu SAN PM" đọc bảng thật CHỈ ĐỌC qua Google Sheets API và lưu bản có phiên bản.
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from '../config.js';
 import { modeDir } from '../config.js';
-import { LETTERS, colLetter, colIndex, quote } from './a1.js';
+import { LETTERS, LAST_LETTER, NCOLS, colLetter, colIndex, quote } from './a1.js';
 import { SPEC_HEADERS } from './sheets.js';
 
 // Vai trò từng cột trong luồng ứng dụng:
 //  order  = giá trị cấp đơn (lấy từ đơn/tài khoản), item = cấp dòng sản phẩm (người bán nhập),
 //  auto   = do Google Sheets tự tính (KHÔNG BAO GIỜ ghi), month = A (chỉ ghi khi bảng không có cơ chế tự động)
+//  sheet  = người bán điền trực tiếp trên SAN PM (Sleeve/Special/Seller note FF) — ứng dụng KHÔNG ghi
+// Tracking: F (ID POSHMARK/DEPOP) + cột Tracking riêng ở AK (trước 28/12/2026 là AG).
 export const COLS = [
   ['A', 'month', 'month'], ['B', 'date', 'order'], ['C', 'team', 'order'], ['D', 'seller', 'order'], ['E', 'acc_name', 'order'], ['F', 'id_pm', 'order'],
   ['G', 'buyer_id', 'order'], ['H', 'id_order', 'auto'], ['I', 'loai_ao', 'item'], ['J', 'size', 'item'], ['K', 'so_mat', 'item'], ['L', 'color', 'item'],
   ['M', 'qty', 'item'], ['N', 'earning', 'order'], ['O', 'base_cost', 'auto'], ['P', 'handle_fee', 'auto'], ['Q', 'phi_phat_sinh', 'item'], ['R', 'total_cost', 'auto'],
   ['S', 'roi', 'auto'], ['T', 'trang_thai', 'item'], ['U', 'cong_nghe', 'item'], ['V', 'nha_in', 'item'], ['W', 'key', 'auto'], ['X', 'ma_code', 'auto'],
   ['Y', 'label', 'order'], ['Z', 'design_mt', 'item'], ['AA', 'design_ms', 'item'], ['AB', 'mockup_mt', 'item'], ['AC', 'mockup_ms', 'item'],
-  ['AD', 'image_mt', 'item'], ['AE', 'image_ms', 'item'], ['AF', 'variant', 'item'], ['AG', 'tracking', 'order'],
+  ['AD', 'image_mt', 'item'], ['AE', 'image_ms', 'item'], ['AF', 'sleeve_left', 'sheet'], ['AG', 'sleeve_right', 'sheet'], ['AH', 'special_design', 'sheet'],
+  ['AI', 'variant', 'item'], ['AJ', 'seller_note_ff', 'sheet'], ['AK', 'tracking', 'order'], ['AL', 'id_pressify', 'sheet'], ['AM', 'base_code_ff', 'sheet'],
 ].map(([letter, key, role], i) => ({ letter, index: i, key, role, header: SPEC_HEADERS[i] }));
 export const COL_BY_KEY = Object.fromEntries(COLS.map(c => [c.key, c]));
 export const COL_BY_LETTER = Object.fromEntries(COLS.map(c => [c.letter, c]));
 // Cột nhập liệu dùng để xác định "dòng đơn cuối cùng" (bỏ qua cột công thức)
-export const INPUT_LETTERS = ['B', 'C', 'D', 'E', 'F', 'G', 'I', 'J', 'K', 'L', 'M', 'N', 'Q', 'T', 'U', 'V', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG'];
+// AD (Image MT) là công thức MAP kéo sẵn xuống cuối bảng → KHÔNG dùng để tìm dòng cuối
+export const INPUT_LETTERS = ['B', 'C', 'D', 'E', 'F', 'G', 'I', 'J', 'K', 'L', 'M', 'N', 'Q', 'T', 'U', 'V', 'Y', 'Z', 'AA', 'AB', 'AC', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ', 'AK', 'AL', 'AM'];
 const KNOWN_FORMULAS = { O: true, P: true, R: true, S: true, X: true }; // đã quan sát trong đặc tả
 
 export const DEFAULT_TEMPLATE = {
@@ -70,20 +74,20 @@ export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rules
   if (!sh) throw new Error(`Không tìm thấy worksheet GID ${gid} trong bảng tính`);
   if (sh.properties.title !== title) throw new Error(`Worksheet GID ${gid} tên là "${sh.properties.title}", không phải "${title}" — có thể đã bị đổi tên. Dừng để tránh ghi sai.`);
   const T = quote(title);
-  const head = await sheets.gridData(`${T}!A1:AG8`);
+  const head = await sheets.gridData(`${T}!A1:${LAST_LETTER}8`);
   const d = head.sheets[0].data[0];
   const rows = d.rowData || [];
   const cellAt = (r, c) => rows[r]?.values?.[c] || {};
   const headers = LETTERS.map((_, c) => cellAt(0, c).formattedValue ?? uevText(cellAt(0, c).userEnteredValue));
 
   // Dòng đơn cuối (theo cột nhập liệu) để lấy mẫu công thức/validation ở các dòng gần cuối
-  const vr = await sheets.values(['B', 'E', 'F', 'AG'].map(L => `${T}!${L}2:${L}`), { major: 'COLUMNS' });
+  const vr = await sheets.values(['B', 'E', 'F', 'AK'].map(L => `${T}!${L}2:${L}`), { major: 'COLUMNS' });
   const lastRow = Math.max(1, ...vr.valueRanges.map(v => 1 + (v.values?.[0]?.length || 0)));
   let tail = [];
-  if (lastRow > 8) { const g = await sheets.gridData(`${T}!A${Math.max(9, lastRow - 3)}:AG${lastRow + 2}`); tail = g.sheets[0].data[0].rowData || []; }
+  if (lastRow > 8) { const g = await sheets.gridData(`${T}!A${Math.max(9, lastRow - 3)}:${LAST_LETTER}${lastRow + 2}`); tail = g.sheets[0].data[0].rowData || []; }
 
   const columns = [];
-  for (let c = 0; c < 33; c++) {
+  for (let c = 0; c < NCOLS; c++) {
     const L = colLetter(c);
     const samples = [...rows.slice(1), ...tail].map(rw => rw?.values?.[c] || {});
     const f2 = cellAt(1, c).userEnteredValue?.formulaValue;
@@ -111,12 +115,12 @@ export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rules
       headerFormat: fmtSummary(cellAt(0, c).effectiveFormat || cellAt(0, c).userEnteredFormat), cellFormat: fmtSummary(dataFmt?.effectiveFormat || dataFmt?.userEnteredFormat),
       formula, validation, note: cellAt(0, c).note || null });
   }
-  // So khớp tiêu đề với đặc tả 33 cột
+  // So khớp tiêu đề với đặc tả A:AM
   const mismatch = columns.filter((c, i) => c.header.trim() !== SPEC_HEADERS[i]).map(c => `${c.letter}: "${c.header}" (đặc tả: "${SPEC_HEADERS[colIndex(c.letter)]}")`);
   if (mismatch.length) findings.push('Tiêu đề khác đặc tả (ứng dụng dùng đúng tiêu đề thật): ' + mismatch.join('; '));
-  const extra = await sheets.gridData(`${T}!AH1:AJ1`).catch(() => null);
+  const extra = await sheets.gridData(`${T}!${colLetter(NCOLS)}1:${colLetter(NCOLS + 4)}1`).catch(() => null);
   const extraVals = extra?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.map(v => v.formattedValue).filter(Boolean) || [];
-  if (extraVals.length) findings.push(`Có tiêu đề ngoài A:AG: ${extraVals.join(', ')} — ứng dụng không ghi vào đó`);
+  if (extraVals.length) findings.push(`Có tiêu đề ngoài A:${LAST_LETTER}: ${extraVals.join(', ')} — ứng dụng không ghi vào đó`);
 
   const automation = {};
   for (const L of ['A', 'H', 'W']) {

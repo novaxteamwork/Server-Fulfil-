@@ -18,7 +18,7 @@ export const COLS = COLUMNS.map(c => ({
   source: c.key === 'mockup' ? 'mockup_mt' : c.key === 'design' ? 'design_mt' : null,
 }));
 export const COL = Object.fromEntries(COLS.map(c => [c.key, c]));
-export const isEditable = c => !['stt', 'computed', 'madon', 'roi', 'thumb', 'hidden'].includes(c.kind);
+export const isEditable = c => !['stt', 'computed', 'madon', 'roi', 'thumb', 'hidden', 'sync'].includes(c.kind);
 export const ALL_KEYS = COLS.map(c => c.key);
 
 export const VIEWS = [

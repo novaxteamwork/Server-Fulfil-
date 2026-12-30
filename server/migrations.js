@@ -257,5 +257,150 @@ CREATE TABLE IF NOT EXISTS sheet_sync_log (
   module_name TEXT NOT NULL, at TEXT NOT NULL, local_order_id INTEGER, action TEXT NOT NULL, ok INTEGER NOT NULL, message TEXT, rows TEXT
 );
 `
+  },
+  {
+    version: 6,
+    // Multi-Team: Team → Seller → Account → Order. CHỈ THÊM bảng/cột (không xoá, không đổi dữ liệu cũ).
+    // Rollback: các cột mới đều cho phép NULL và không được code cũ đọc; xoá bảng mới là quay lại trạng thái v5.
+    sql: `
+CREATE TABLE IF NOT EXISTS teams (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  leader TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#4f46e5',
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',          -- active | inactive | archived
+  intake_enabled INTEGER NOT NULL DEFAULT 1,      -- nhận đơn (tắt: vẫn lưu đơn, đánh dấu cần kiểm tra — không bỏ email)
+  sync_enabled INTEGER NOT NULL DEFAULT 1,        -- tạm dừng đồng bộ: đơn vẫn lưu, nằm trong hàng chờ
+  -- Google Sheets (template SAN PM dùng chung)
+  sheet_spreadsheet_id TEXT, sheet_gid INTEGER, sheet_name TEXT NOT NULL DEFAULT 'SAN PM', sheet_team_value TEXT NOT NULL DEFAULT '',
+  sheet_template TEXT,                            -- JSON mẫu đọc từ chính file của Team (dropdown riêng)
+  sheet_check TEXT,                               -- JSON kết quả kiểm tra kết nối gần nhất
+  auto_sync INTEGER NOT NULL DEFAULT 0, activation_at TEXT, confirmed_at TEXT, confirmed_dest TEXT,
+  dest_active INTEGER NOT NULL DEFAULT 0,         -- 1 = Admin đã xác nhận nơi ghi; đơn của Team chỉ đi về đây
+  paused TEXT, last_success TEXT, last_error TEXT,
+  -- Google Drive
+  drive_enabled INTEGER NOT NULL DEFAULT 0, drive_root_id TEXT, drive_label_id TEXT, drive_mockup_id TEXT,
+  upload_label INTEGER NOT NULL DEFAULT 1, upload_mockup INTEGER NOT NULL DEFAULT 1,
+  -- Nâng cao
+  retry_max INTEGER NOT NULL DEFAULT 8, warn_pending_minutes INTEGER NOT NULL DEFAULT 30, notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_teams_dest ON teams(sheet_spreadsheet_id, sheet_gid) WHERE sheet_spreadsheet_id IS NOT NULL AND status <> 'archived';
+CREATE TABLE IF NOT EXISTS sellers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL,
+  name TEXT NOT NULL,
+  team_id INTEGER REFERENCES teams(id),
+  contact_email TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',          -- active | archived
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT,
+  UNIQUE(code)
+);
+CREATE INDEX IF NOT EXISTS idx_sellers_team ON sellers(team_id);
+ALTER TABLE accounts ADD COLUMN team_id INTEGER REFERENCES teams(id);
+ALTER TABLE accounts ADD COLUMN seller_id INTEGER REFERENCES sellers(id);
+ALTER TABLE accounts ADD COLUMN poshmark_username TEXT NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN archived_at TEXT;
+CREATE INDEX IF NOT EXISTS idx_accounts_team ON accounts(team_id);
+CREATE TABLE IF NOT EXISTS account_assignment_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  from_team_id INTEGER, to_team_id INTEGER, from_seller_id INTEGER, to_seller_id INTEGER,
+  effective_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_aah_account ON account_assignment_history(account_id);
+-- Snapshot trên đơn: Team/Seller tại thời điểm nhận đơn (đổi mapping sau này không đổi đơn cũ)
+ALTER TABLE orders ADD COLUMN team_id INTEGER REFERENCES teams(id);
+ALTER TABLE orders ADD COLUMN seller_id INTEGER REFERENCES sellers(id);
+ALTER TABLE orders ADD COLUMN team_name_snapshot TEXT;
+ALTER TABLE orders ADD COLUMN seller_name_snapshot TEXT;
+ALTER TABLE orders ADD COLUMN destination_key TEXT;
+ALTER TABLE orders ADD COLUMN template_version TEXT;
+CREATE INDEX IF NOT EXISTS idx_orders_team_date ON orders(team_id, date);
+CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(date);
+CREATE TABLE IF NOT EXISTS activity_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL, action TEXT NOT NULL, team_id INTEGER, account_id TEXT, order_id INTEGER,
+  result TEXT NOT NULL DEFAULT 'ok', error_code TEXT, details TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_activity_at ON activity_logs(at);
+CREATE INDEX IF NOT EXISTS idx_activity_team ON activity_logs(team_id, at);
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,                       -- gộp cảnh báo cùng nguyên nhân (theo Team)
+  level TEXT NOT NULL DEFAULT 'warn', title TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
+  team_id INTEGER, link TEXT, count INTEGER NOT NULL DEFAULT 1,
+  first_at TEXT NOT NULL, last_at TEXT NOT NULL, read_at TEXT, resolved_at TEXT
+);
+`
+  }
+  ,{
+    version: 7,
+    // Multi Google Connection (ADDITIVE). Không đổi/xoá dữ liệu cũ; NovaX giữ token cũ (settings.google_tokens).
+    sql: `
+CREATE TABLE IF NOT EXISTS google_connections (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  expected_email TEXT NOT NULL DEFAULT '',        -- email dự kiến (chặn chọn nhầm tài khoản khi OAuth)
+  verified_email TEXT, google_sub TEXT,
+  token_key TEXT NOT NULL,                        -- khoá lưu token riêng (không dùng chung token giữa 2 tài khoản)
+  scopes TEXT, oauth_status TEXT NOT NULL DEFAULT 'not_connected',
+  gmail_status TEXT, drive_status TEXT, sheets_status TEXT, checked_at TEXT,
+  monitoring INTEGER NOT NULL DEFAULT 0, activation_at TEXT, gmail_cursor TEXT,
+  last_sync TEXT, last_error TEXT, drive_root_id TEXT,
+  is_legacy INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+ALTER TABLE teams ADD COLUMN gmail_connection_id TEXT;
+ALTER TABLE teams ADD COLUMN drive_connection_id TEXT;
+ALTER TABLE teams ADD COLUMN sheets_connection_id TEXT;
+ALTER TABLE teams ADD COLUMN drive_folder_name TEXT;
+ALTER TABLE teams ADD COLUMN mapping_note TEXT;
+ALTER TABLE teams ADD COLUMN mapping_confirmed_at TEXT;
+ALTER TABLE accounts ADD COLUMN gmail_connection_id TEXT;
+ALTER TABLE accounts ADD COLUMN review_status TEXT;
+ALTER TABLE accounts ADD COLUMN review_note TEXT;
+ALTER TABLE orders ADD COLUMN gmail_connection_id TEXT;
+ALTER TABLE orders ADD COLUMN drive_connection_id TEXT;
+ALTER TABLE orders ADD COLUMN sheets_connection_id TEXT;
+ALTER TABLE orders ADD COLUMN source_email TEXT;
+ALTER TABLE orders ADD COLUMN gmail_message_id TEXT;
+ALTER TABLE orders ADD COLUMN spreadsheet_id TEXT;
+ALTER TABLE orders ADD COLUMN worksheet_gid INTEGER;
+ALTER TABLE orders ADD COLUMN drive_folder_id TEXT;
+ALTER TABLE inbound_labels ADD COLUMN gmail_connection_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_inbound_conn_msg ON inbound_labels(gmail_connection_id, gmail_message_id);
+CREATE INDEX IF NOT EXISTS idx_orders_gmail_conn ON orders(gmail_connection_id);
+CREATE TABLE IF NOT EXISTS team_connection_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, team_id INTEGER NOT NULL REFERENCES teams(id),
+  field TEXT NOT NULL, from_value TEXT, to_value TEXT, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gmail_migrations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, team_id INTEGER, account_ids TEXT NOT NULL,
+  from_connection TEXT, to_connection TEXT NOT NULL, move_drive INTEGER NOT NULL DEFAULT 0, effective_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'applied', snapshot TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, rolled_back_at TEXT
+);
+`
+  },
+  {
+    // v8: mỗi connection có OAuth Client riêng (Google Cloud Project khác nhau) + kết quả kiểm tra API + cờ xử lý độc lập. Chỉ THÊM cột.
+    version: 8,
+    sql: `
+ALTER TABLE google_connections ADD COLUMN oauth_client_ref TEXT;
+ALTER TABLE google_connections ADD COLUMN check_result TEXT;
+ALTER TABLE google_connections ADD COLUMN drive_upload_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE google_connections ADD COLUMN sheets_sync_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE google_connections ADD COLUMN historical_import INTEGER NOT NULL DEFAULT 0;
+UPDATE google_connections SET drive_upload_enabled = 1, sheets_sync_enabled = 1 WHERE is_legacy = 1;
+`
+  },
+  {
+    // v9: ghi nhận thư mục Drive của Team được tạo trên Google Account nào (chống dùng thư mục của Account khác)
+    version: 9,
+    sql: `ALTER TABLE teams ADD COLUMN drive_folder_connection_id TEXT;`
   }
 ];

@@ -7,7 +7,9 @@ import zlib from 'node:zlib';
 import { tx } from '../db.js';
 import { modeDir } from '../config.js';
 import { mockupFolderParts } from '../drive.js';
+import { teamFoldersReady, ensureTeamFolders, folderFor } from '../mt/drive.js';
 import { getMessageFull, getAttachment } from '../google.js';
+import { apiCid, withTeamDrive } from '../connections.js';
 import { walkPayload, extractProductImages, itemKey, normTitle } from './extract.js';
 import { fetchBestImage, sniffImage } from './fetch.js';
 import { ensureItems } from '../o27/model.js';
@@ -20,9 +22,11 @@ const isTransient = e => e?.transient || e?.status === 429 || (e?.status >= 500)
 
 // ---------- Nguồn email ----------
 // Live: Gmail API (chỉ đọc). Demo/test: email mô phỏng (dữ liệu hư cấu, ảnh PNG nhúng CID tự tạo).
-export function mailFor(ctx) {
+// order: email gốc nằm ở Gmail connection đã nhận đơn (snapshot trên đơn) — đọc đúng hộp thư đó
+export function mailFor(ctx, order = null) {
   if (ctx.mail) return ctx.mail;
-  if (ctx.mode === 'live') return { getMessage: id => getMessageFull(ctx.db, id), getAttachment: (id, att) => getAttachment(ctx.db, id, att) };
+  const cid = apiCid(ctx.db, order?.gmail_connection_id);
+  if (ctx.mode === 'live') return { getMessage: id => getMessageFull(ctx.db, id, cid), getAttachment: (id, att) => getAttachment(ctx.db, id, att, cid) };
   return demoMail(ctx.db);
 }
 
@@ -80,7 +84,7 @@ export async function processMockupJob(ctx, orderId) {
   if (!order || order.deleted_at) { setJob('failed', 'Đơn đã bị xoá'); return 'failed'; }
   const msgId = job.gmail_message_id || messageIdOf(db, orderId);
   if (!msgId) { setJob('failed', 'Đơn không có email Gmail gốc (Message ID)'); return 'failed'; }
-  const mail = mailFor(ctx);
+  const mail = mailFor(ctx, order);
 
   // 1) Đọc email gốc (chỉ đọc)
   let msg;
@@ -141,14 +145,18 @@ export async function processMockupJob(ctx, orderId) {
     if (same) { save({ ...meta, mockup_front_drive_file_id: same.mockup_front_drive_file_id, mockup_front_drive_url: same.mockup_front_drive_url, mockup_front_filename: same.mockup_front_filename, mockup_front_upload_status: 'uploaded', mockup_front_uploaded_at: same.mockup_front_uploaded_at, mockup_front_error: null }); results.push('uploaded'); continue; }
     let filename = `${ident}_MT${multi ? '_' + String(position).padStart(2, '0') : ''}.${img.ext}`;
     try {
-      const folder = await ctx.drive.ensurePath(mockupFolderParts(order.date || now().slice(0, 10)));
+      const oteam = order.team_id ? ctx.db.prepare('SELECT * FROM teams WHERE id = ?').get(order.team_id) : null;
+      const mctx = withTeamDrive(ctx, order.drive_connection_id ? { ...(oteam || {}), drive_connection_id: order.drive_connection_id } : oteam);
+      if (mctx.driveDisabled) throw Object.assign(new Error('Upload Google Drive của Google Account này đang TẮT — chưa upload Mockup'), { transient: true });
+      if (mctx !== ctx && oteam && !teamFoldersReady(ctx.db, oteam)) { await ensureTeamFolders(mctx, oteam, { auto: true }); Object.assign(oteam, ctx.db.prepare('SELECT * FROM teams WHERE id = ?').get(oteam.id)); }
+      const folder = await folderFor(mctx, { kind: 'mockup', isoDate: order.date || now().slice(0, 10), team: oteam, accName: order.acc_name });
       // Tiến trình bị ngắt sau khi upload? File cùng tên + cùng nội dung → dùng lại, không upload lần hai
-      let up = null; const found = ctx.drive.findFile ? await ctx.drive.findFile(folder, filename) : null;
+      let up = null; const found = mctx.drive.findFile ? await mctx.drive.findFile(folder, filename) : null;
       if (found) {
-        let sameContent = false; try { sameContent = sha256((await ctx.drive.download(found.id)).buf) === hash; } catch { /* */ }
+        let sameContent = false; try { sameContent = sha256((await mctx.drive.download(found.id)).buf) === hash; } catch { /* */ }
         if (sameContent) up = found; else filename = filename.replace(/(\.\w+)$/, `_${safeName(order.uid)}$1`);
       }
-      if (!up) up = await ctx.drive.upload(folder, filename, img.mime, img.buf);
+      if (!up) up = await mctx.drive.upload(folder, filename, img.mime, img.buf);
       save({ ...meta, mockup_front_drive_file_id: up.id, mockup_front_drive_url: up.link, mockup_front_filename: filename, mockup_front_upload_status: 'uploaded', mockup_front_uploaded_at: now(), mockup_front_error: null });
       results.push('uploaded');
     } catch (e) {

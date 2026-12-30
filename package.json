@@ -12,7 +12,7 @@
     "migrate": "node --no-warnings=ExperimentalWarning server/migrate.js",
     "seed": "node --no-warnings=ExperimentalWarning server/seed.js --reset",
     "test": "node --no-warnings=ExperimentalWarning --test test/unit/*.test.js",
-    "test:e2e": "node --no-warnings=ExperimentalWarning test/e2e/acceptance.mjs",
+    "test:e2e": "node --no-warnings=ExperimentalWarning test/e2e/multiteam.mjs",
     "test:e2e:o27": "node test/e2e/order2027.mjs"
   },
   "engines": {

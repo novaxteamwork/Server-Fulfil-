@@ -34,10 +34,11 @@ function mkOrder({ tracking, buyer = 'buyer_' + seq, earning = 28.8, sale = '202
   return { id, trk };
 }
 
-test('33 cột A:AG đúng thứ tự và tiêu đề', () => {
-  assert.equal(COLS.length, 33);
-  assert.deepEqual(COLS.map(c => c.letter), ['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z','AA','AB','AC','AD','AE','AF','AG']);
-  assert.equal(COLS[24].key, 'label'); assert.equal(COLS[32].key, 'tracking'); assert.equal(COLS[5].header, 'ID POSHMARK/DEPOP (*)');
+test('39 cột A:AM đúng thứ tự và tiêu đề (bố cục SAN PM 28/12/2026, Tracking ở AK)', () => {
+  assert.equal(COLS.length, 39);
+  assert.deepEqual(COLS.map(c => c.letter), ['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z','AA','AB','AC','AD','AE','AF','AG','AH','AI','AJ','AK','AL','AM']);
+  assert.equal(COLS[24].key, 'label'); assert.equal(COLS[34].key, 'variant'); assert.equal(COLS[5].header, 'ID POSHMARK/DEPOP (*)');
+  assert.deepEqual(COLS.filter(c => c.role === 'sheet').map(c => c.letter), ['AF', 'AG', 'AH', 'AJ', 'AL', 'AM']); assert.equal(COLS[36].key, 'tracking'); assert.equal(COLS[36].letter, 'AK');
   assert.ok(!COLS.some(c => /STT/i.test(c.header)));
 });
 
@@ -62,7 +63,7 @@ test('Demo không thể tới bảng thật', () => {
   assert.ok(s instanceof FakeSheets); assert.notEqual(s.id, M.PROD_SPREADSHEET_ID);
 });
 
-test('Xem trước: thiếu thông tin KHÔNG chặn; F=AG=tracking; Y=link; không ghi cột công thức', async () => {
+test('Xem trước: thiếu thông tin KHÔNG chặn; F=AK=tracking; Y=link; không ghi cột công thức/cột người bán', async () => {
   const c = mk(); const { id, trk } = mkOrder({ buyer: '', earning: null });
   const { plans, destination } = await E.plan(c, [id]);
   const p = plans[0];
@@ -70,7 +71,7 @@ test('Xem trước: thiếu thông tin KHÔNG chặn; F=AG=tracking; Y=link; kh�
   assert.equal(destination.lastRow, 5, 'dòng 5 có Phí phát sinh lẻ → vẫn tính là dòng có dữ liệu');
   const it = p.items[0]; assert.equal(it.row, 6);
   const by = L => it.cells.find(x => x.letter === L);
-  assert.deepEqual(by('F').value, { str: trk }); assert.deepEqual(by('AG').value, { str: trk });
+  assert.deepEqual(by('F').value, { str: trk }); assert.deepEqual(by('AK').value, { str: trk }); for (const L of ['AF', 'AG', 'AH', 'AJ', 'AL', 'AM']) assert.equal(by(L).category, 'auto', L);
   assert.ok(by('Y').value.link.startsWith('https://drive.google.com/'));
   for (const L of ['O', 'P', 'R', 'S', 'X']) assert.equal(by(L).category, 'formula');
   for (const L of ['H', 'W']) assert.equal(by(L).category, 'auto');
@@ -97,16 +98,14 @@ test('Đồng bộ: chỉ ghi ô được phép, giữ nguyên ARRAYFORMULA/MAP,
   const c2 = mk(); const row = r[0].rows[0];
   assert.equal(JSON.stringify(Object.fromEntries(['O', 'P', 'R', 'S', 'X'].map(L => [L, uev(c2, 2, L)]))), before, 'công thức dòng 2 phải giữ nguyên');
   for (const L of ['A', 'O', 'P', 'R', 'S', 'X', 'H', 'W']) if (L !== 'A') assert.equal(uev(c2, row, L), undefined, `không ghi cột ${L}`);
-  assert.deepEqual(uev(c2, row, 'F'), { stringValue: trk }); assert.deepEqual(uev(c2, row, 'AG'), { stringValue: trk });
+  assert.deepEqual(uev(c2, row, 'F'), { stringValue: trk }); assert.deepEqual(uev(c2, row, 'AK'), { stringValue: trk }); for (const L of ['AF', 'AG', 'AH', 'AI', 'AJ', 'AL', 'AM']) assert.equal(uev(c2, row, L), undefined, `không ghi ${L}`);
   assert.deepEqual(uev(c2, row, 'N'), { numberValue: 28.8 }); assert.deepEqual(uev(c2, row, 'A'), { numberValue: 12 });
   assert.equal(uev(c2, row, 'C').stringValue, 'Team NovaX'); assert.equal(uev(c2, row, 'G').stringValue, 'roy_bo1');
   assert.equal(uev(c2, row, 'B').numberValue, 46722); // 01/12/2027 dạng ngày gốc
   const y = cell(c2, row, 'Y');
-  assert.match(y.uev.formulaValue, /^=HYPERLINK\("https:\/\/drive\.google\.com\/[^"]+","PDF"\)$/, 'cột Y là HYPERLINK hiển thị PDF');
-  assert.equal(y.fmt.textFormat.bold, true); assert.equal(y.fmt.horizontalAlignment, 'CENTER');
-  assert.deepEqual(y.fmt.textFormat.foregroundColorStyle.rgbColor, { red: 200 / 255, green: 30 / 255, blue: 30 / 255 });
-  for (const L of ['I', 'J', 'K', 'L', 'M', 'Q', 'T', 'U', 'V', 'Z', 'AF']) assert.equal(uev(c2, row, L), undefined, `ô thiếu ${L} để trống`);
-  for (const rq of c2.sheets.log.flat()) if (rq.updateCells) assert.ok(rq.updateCells.range.endColumnIndex <= 33 && !['userEnteredValue,userEnteredFormat'].includes(rq.updateCells.fields));
+  assert.match(y.uev.stringValue, /^https:\/\/drive\.google\.com\/\S+$/, 'cột Y là link Drive gốc'); assert.equal(y.uev.formulaValue, undefined);
+  for (const L of ['I', 'J', 'K', 'L', 'M', 'Q', 'T', 'U', 'V', 'Z', 'AI']) assert.equal(uev(c2, row, L), undefined, `ô thiếu ${L} để trống`);
+  for (const rq of c2.sheets.log.flat()) if (rq.updateCells) assert.ok(rq.updateCells.range.endColumnIndex <= 39 && !['userEnteredValue,userEnteredFormat'].includes(rq.updateCells.fields));
   assert.equal(uev(c2, 1, 'A').stringValue, 'Month'); // tiêu đề không đổi
   assert.equal(c2.sheets.sheet(220006006).cells['1,1'].uev.stringValue, 'Sao chép chính xác mã ID TRACKING. Không thêm khoảng trắng.');
 });
@@ -117,7 +116,7 @@ test('Chống trùng: bấm đồng bộ lại / khởi động lại không t�
   closeDb('demo'); db = openDb('demo'); c = mk(); // "khởi động lại"
   assert.equal(M.listRows(db, 'demo', c.tpl, { orderIds: [first.id] })[0].sync.status, 'synced');
   await E.syncOrders(c, [first.id]); assert.equal(c.sheets.writes, w);
-  const rows = Object.entries(sheetOf(c).cells).filter(([k, v]) => k.endsWith(',32') && v.uev?.stringValue === first.trk); assert.equal(rows.length, 1);
+  const rows = Object.entries(sheetOf(c).cells).filter(([k, v]) => k.endsWith(',5') && v.uev?.stringValue === first.trk); assert.equal(rows.length, 1);
 });
 
 test('Tracking đã có trên SAN PM (đơn lịch sử) → Trùng đơn, không ghi', async () => {
@@ -137,7 +136,7 @@ test('Đơn nhiều sản phẩm: dòng liền kề, cùng tracking, Earning ch�
   const r = await E.syncOrders(c, [id]); assert.equal(r[0].status, 'synced', r[0].message);
   const [a, b] = r[0].rows; assert.equal(b, a + 1);
   const c2 = mk();
-  assert.equal(uev(c2, a, 'AG').stringValue, trk); assert.equal(uev(c2, b, 'AG').stringValue, trk); assert.equal(uev(c2, b, 'F').stringValue, trk);
+  assert.equal(uev(c2, a, 'AK').stringValue, trk); assert.equal(uev(c2, b, 'AK').stringValue, trk); assert.equal(uev(c2, b, 'F').stringValue, trk);
   assert.deepEqual(uev(c2, a, 'N'), { numberValue: 45 }); assert.equal(uev(c2, b, 'N'), undefined);
   assert.deepEqual(uev(c2, a, 'M'), { numberValue: 2 }); assert.equal(uev(c2, b, 'I').stringValue, 'Hoodie'); assert.deepEqual(uev(c2, b, 'K'), { numberValue: 2 });
   assert.equal(c2.sheets.display(sheetOf(c2), a - 1, 23), 'T-Shirt-L-1-MKP'); // X tự tính trên bảng
@@ -151,7 +150,7 @@ test('Ghi rồi mất phản hồi (timeout) → xác minh, KHÔNG ghi lần hai
   const r = await E.syncOrders(c, [id]); assert.equal(r[0].status, 'verify');
   const c2 = mk(); const w = c2.sheets.writes;
   const r2 = await E.syncOrders(c2, [id]); assert.equal(r2[0].status, 'synced', r2[0].message); assert.equal(c2.sheets.writes, w, 'không gửi ghi lại');
-  assert.equal(Object.entries(sheetOf(c2).cells).filter(([k, v]) => k.endsWith(',32') && v.uev?.stringValue === trk).length, 1);
+  assert.equal(Object.entries(sheetOf(c2).cells).filter(([k, v]) => k.endsWith(',5') && v.uev?.stringValue === trk).length, 1);
 });
 
 test('Lỗi mạng trước khi ghi → xác minh thấy trống → ghi lại đúng một lần', async () => {
@@ -159,7 +158,7 @@ test('Lỗi mạng trước khi ghi → xác minh thấy trống → ghi lại �
   c.sheets.fail = { on: 'write', message: 'fetch failed' };
   assert.equal((await E.syncOrders(c, [id]))[0].status, 'verify');
   const c2 = mk(); assert.equal((await E.syncOrders(c2, [id]))[0].status, 'synced');
-  assert.equal(Object.entries(sheetOf(mk()).cells).filter(([k, v]) => k.endsWith(',32') && v.uev?.stringValue === trk).length, 1);
+  assert.equal(Object.entries(sheetOf(mk()).cells).filter(([k, v]) => k.endsWith(',5') && v.uev?.stringValue === trk).length, 1);
 });
 
 test('Dòng đích có dữ liệu người dùng → Cần kiểm tra, không ghi đè', async () => {
@@ -184,17 +183,17 @@ test('Tự động: chỉ đơn mới sau thời điểm kích hoạt; đơn l�
   M.saveO27Settings(db, 'demo', { auto_sync: false });
 });
 
-test('Label cập nhật: cảnh báo + cập nhật đúng F, Y, AG sau khi xác nhận; không đổi ô khác', async () => {
+test('Label cập nhật: cảnh báo + cập nhật đúng F, Y, AK sau khi xác nhận; không đổi ô khác', async () => {
   const c = mk(); const newTrk = '9434650110837099999999';
   const rowsBefore = M.listRows(db, 'demo', c.tpl, { orderIds: [first.id] }); const row = rowsBefore[0].sync.row;
   sheetOf(c).cells[`${row - 1},8`] = { uev: { stringValue: 'T-Shirt' } }; sheetOf(c).cells[`${row - 1},19`] = { uev: { stringValue: 'Đã đi' } }; c.sheets.save(); // người bán điền trên Sheets
   db.prepare("UPDATE orders SET tracking = ?, label_url = 'https://drive.google.com/file/d/NEWNEWNEWNEWNEWNEWNEWNEWNEW1/view' WHERE id = ?").run(newTrk, first.id);
   assert.equal(M.listRows(db, 'demo', c.tpl, { orderIds: [first.id] })[0].sync.label, 'Label cập nhật');
   const pv = await E.labelUpdatePreview(mk(), first.id);
-  assert.deepEqual(pv.cells.map(x => x.letter), ['F', 'Y', 'AG']); assert.deepEqual(pv.rows, [row]); assert.ok(pv.warnings.some(w => /Đã đi/.test(w)));
+  assert.deepEqual(pv.cells.map(x => x.letter), ['F', 'Y', 'AK']); assert.deepEqual(pv.rows, [row]); assert.ok(pv.warnings.some(w => /Đã đi/.test(w)));
   await E.labelUpdateApply(mk(), first.id);
   const c2 = mk();
-  assert.equal(uev(c2, row, 'F').stringValue, newTrk); assert.equal(uev(c2, row, 'AG').stringValue, newTrk);
+  assert.equal(uev(c2, row, 'F').stringValue, newTrk); assert.equal(uev(c2, row, 'AK').stringValue, newTrk); assert.equal(uev(c2, row, 'AG'), undefined);
   assert.equal(uev(c2, row, 'I').stringValue, 'T-Shirt'); assert.equal(uev(c2, row, 'T').stringValue, 'Đã đi'); assert.deepEqual(uev(c2, row, 'N'), { numberValue: 28.8 });
   assert.equal(M.listRows(db, 'demo', c2.tpl, { orderIds: [first.id] })[0].sync.status, 'synced');
   const loc = await E.locate(mk(), first.id); assert.deepEqual(loc.rows, [row]);
@@ -359,4 +358,16 @@ test('Size trống ở dòng ĐÃ đồng bộ: điền từ email (US XXL→2XL
   assert.equal(JSON.stringify(Object.fromEntries(Object.entries(sh.cells).filter(([k]) => Number(k.split(',')[1]) !== J))), before, 'chỉ cột J thay đổi');
   assert.ok(out.some(x => x.orderId === a.id && x.ok));
   assert.deepEqual(E.blankFillDue(db, 'demo').filter(id => [a.id, b.id].includes(id)), [], 'không ghi lần hai');
+});
+
+test('Bố cục mới: cột AD là công thức MAP kéo tới cuối bảng → không tính là dòng có dữ liệu', async () => {
+  const c = mk(); const sh = sheetOf(c);
+  const base = (await E.plan(mk(), [])).destination.lastRow;
+  for (let r = 1; r < sh.rowCount - 1; r++) sh.cells[`${r},29`] = { ...(sh.cells[`${r},29`] || {}), uev: { formulaValue: `=MAP(ROW(AB${r + 1}:AB1198),LAMBDA(r,IFERROR(IMAGE("x"),"")))` } };
+  c.sheets.save();
+  const { id } = mkOrder({});
+  const { plans, destination } = await E.plan(mk(), [id]);
+  assert.equal(destination.lastRow, base, 'AD công thức không làm dời dòng cuối');
+  assert.equal(plans[0].blocking.length, 0, plans[0].blocking.join(';'));
+  assert.notEqual(plans[0].items[0].cells.find(x => x.letter === 'AD').category, 'write');
 });

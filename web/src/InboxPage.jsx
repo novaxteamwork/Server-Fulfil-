@@ -55,7 +55,7 @@ export default function InboxPage({ state, refreshState, notify, go }) {
                   <td className="small">{i.filename}</td>
                   <td className="small mono">{i.extracted?.labels?.length > 1 ? i.extracted.labels.map(l => <div key={l.page}>tr.{l.page}: {l.tracking || '—'} {l.buyerId ? '@' + l.buyerId : ''} {l.stt ? `→ STT ${l.stt}` : ''}</div>) : i.extracted ? <>{i.extracted.labels?.[0]?.tracking || i.extracted.tracking || <span className="warn-cell">không có tracking</span>}<br />{i.extracted.buyerId ? '@' + i.extracted.buyerId : <span className="muted">không có ID Cus.</span>}</> : ''}</td>
                   <td><span className="badge" style={{ '--c': color }}>{name}</span></td>
-                  <td className="small">{i.message}{i.stt ? <> · <a href="/orders" onClick={e => { e.preventDefault(); go('/orders'); }}>STT {i.stt}</a></> : null}</td>
+                  <td className="small">{i.message}{i.stt ? <> · <a href="/orders-2027" onClick={e => { e.preventDefault(); go('/orders-2027'); }}>STT {i.stt}</a></> : null}</td>
                   <td className="nowrap">
                     {i.status !== 'error' || i.extracted ? <button className="sm" onClick={() => setPdf(i)}>PDF</button> : null}
                     {['needs_review', 'error', 'partial'].includes(i.status) && <>

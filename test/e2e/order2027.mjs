@@ -27,12 +27,12 @@ const rowsApi = async () => (await j('/api/o27/rows')).rows;
 
 try {
   await page.goto(BASE + '/orders');
-  await page.waitForSelector('[data-testid=grid] tbody tr[data-stt]');
-  const navs = await page.locator('.topnav a').allInnerTexts();
-  ok(1, 'Trang Order cũ vẫn hoạt động (30 đơn)', (await page.locator('[data-testid=summary] span').first().innerText()).includes('30'));
-  ok(2, 'Tab "Order 2027" nằm ngay sau Orders', navs[0].startsWith('Orders') && navs[1].startsWith('Order 2027'), navs.join(' | '));
+  await page.waitForSelector('[data-testid=o27-summary]');
+  const navs = (await page.locator('.side-sec:last-child a').allInnerTexts()).map(s => s.trim());
+  ok(1, 'Đường dẫn /orders cũ chuyển sang Order 2027 (luồng Order đã gỡ)', page.url().endsWith('/orders-2027'), page.url());
+  ok(2, 'Nhóm "Đơn theo Team": NovaX · Order 2027 đứng đầu, không còn mục "Order"', navs[0].startsWith('NovaX') && !navs.includes('Order') && (await page.locator('.side a[href="/orders"]').count()) === 0, navs.join(' | '));
 
-  await page.click('.topnav a:has-text("Order 2027")');
+  await page.click('.side a[href="/orders-2027"]');
   await page.waitForSelector('[data-testid=o27-summary]');
   ok(3, 'Route /orders-2027', page.url().endsWith('/orders-2027'), page.url());
   ok(4, 'Chưa đọc mẫu → hiện cảnh báo, không chặn hiển thị', (await page.locator('[data-testid=o27-banner]').innerText()).includes('Chưa đọc mẫu'));
@@ -46,13 +46,13 @@ try {
   await page.click('.subtabs button:has-text("Bảng đơn")'); await page.waitForSelector('[data-testid=grid] tbody tr[data-stt]');
   await page.click('button[data-view="all"]'); await sleep(200);
   const heads = await page.locator('[data-testid=grid] thead th').evaluateAll(ths => ths.map(t => t.querySelector('.th-title')?.textContent || ''));
-  const SPEC = ['Month', 'Date (*) dd/mm/yyyy', 'Team (*)', 'Seller (*)', 'Tên acc (*)', 'ID POSHMARK/DEPOP (*)', 'ID Cus.(*)', 'ID Order', 'Loại áo (*)', 'Size (*)', 'Số mặt (*)', 'Color (*)', 'Số lượng (*)', 'Earning (*)', 'Base Cost', 'handle fee', 'Phí phát sinh', 'Total cost', 'ROI', 'Trạng Thái (*)', 'Công Nghệ IN (*)', 'Nhà in (*)', 'Key', 'Mã code', 'Label (*)', 'Design MT (*)', 'Design MS (*)', 'Mockup MT (*)', 'Mockup MS (*)', 'Image MT (*)', 'Image MS (*)', 'Variant', 'Tracking'];
-  ok(6, 'View "Tất cả": đúng 33 cột A:AG theo thứ tự (+ cột chỉ báo đồng bộ riêng)', JSON.stringify(heads.slice(1)) === JSON.stringify(SPEC) && heads[0] === 'Đồng bộ', `${heads.length - 1} cột`);
+  const SPEC = ['Month', 'Date (*) dd/mm/yyyy', 'Team (*)', 'Seller (*)', 'Tên acc (*)', 'ID POSHMARK/DEPOP (*)', 'ID Cus.(*)', 'ID Order', 'Loại áo (*)', 'Size (*)', 'Số mặt (*)', 'Color (*)', 'Số lượng (*)', 'Earning (*)', 'Base Cost', 'handle fee', 'Phí phát sinh', 'Total cost', 'ROI', 'Trạng Thái (*)', 'Công Nghệ IN (*)', 'Nhà in (*)', 'Key', 'Mã code', 'Label (*)', 'Design MT (*)', 'Design MS (*)', 'Mockup MT (*)', 'Mockup MS (*)', 'Image MT (*)', 'Image MS (*)', 'Sleeve Left', 'Sleeve Right', 'Special Design', 'Variant', 'Seller note FF', 'Tracking', 'ID Pressify', 'Base Code FF'];
+  ok(6, 'View "Tất cả": đúng 39 cột A:AM theo thứ tự (+ cột chỉ báo đồng bộ riêng)', JSON.stringify(heads.slice(1)) === JSON.stringify(SPEC) && heads[0] === 'Đồng bộ', `${heads.length - 1} cột`);
   const bg = await page.locator('[data-testid=grid] thead th[data-col="date"]').evaluate(e => getComputedStyle(e).backgroundColor);
   ok(7, 'Định dạng tiêu đề lấy từ mẫu (màu nền)', bg === 'rgb(204, 64, 51)', bg);
   const sc = await page.locator('[data-testid=grid]').evaluate(e => { e.scrollLeft = 900; return { w: e.scrollWidth, c: e.clientWidth, l: e.scrollLeft }; });
   await sleep(150);
-  const stickyLeft = await page.locator('[data-testid=grid] tbody tr').first().locator('td[data-col="_sync"]').evaluate(e => e.getBoundingClientRect().left);
+  const stickyLeft = await page.locator('[data-testid=grid] tbody tr').first().locator('td[data-col="_sync"]').evaluate(e => e.getBoundingClientRect().left - e.closest('[data-testid=grid]').getBoundingClientRect().left); // so với lưới (có sidebar bên trái)
   ok(8, 'Cuộn ngang + cột đầu cố định', sc.w > sc.c && sc.l > 0 && stickyLeft < 40, JSON.stringify({ ...sc, stickyLeft }));
   await page.locator('[data-testid=grid]').evaluate(e => { e.scrollLeft = 0; });
   ok(9, 'Cột công thức hiển thị "Tự tính trên Google Sheets"', (await page.locator('[data-testid=grid] tbody tr').first().locator('td[data-col="base_cost"]').innerText()).includes('Tự tính'));
@@ -89,6 +89,7 @@ try {
   await page.click('button:has-text("Refresh")'); await sleep(500);
   const nr = (await rowsApi()).find(r => r.order_id === sim.orderId);
   ok(15, 'Đơn mới từ nhãn xuất hiện, "Chưa đồng bộ", có ngày bán', nr && nr.sync.label === 'Chưa đồng bộ' && !!nr.date && nr.tracking === nr.id_pm, nr && `${nr.date} ${nr.tracking}`);
+  await page.locator('[data-testid=grid]').evaluate(e => { e.scrollTop = e.scrollHeight; }); await sleep(200); // lưới ảo: cuộn tới dòng mới
   await page.locator(`tr[data-row-id="${nr.id}"] td[data-col="_sync"]`).click();
   await page.click('[data-testid=o27-sync-btn]'); await page.waitForSelector('[data-testid=o27-preview] .o27-tbl', { timeout: 8000 });
   const pv = await page.locator('[data-testid=o27-preview]').innerText();
@@ -100,7 +101,7 @@ try {
   const synced = (await rowsApi()).find(r => r.id === nr.id);
   ok(17, 'Đồng bộ thành công dù thiếu thông tin (Đã đồng bộ + Thiếu thông tin)', synced.sync.label === 'Đã đồng bộ' && synced.missing.length > 0, `dòng ${synced.sync.row}`);
   const sheet = await (await fetch(BASE + '/api/o27/fake-sheet')).text();
-  ok(18, 'Bảng giả lập có tracking ở F và AG', (sheet.match(new RegExp(nr.tracking, 'g')) || []).length === 2);
+  ok(18, 'Bảng giả lập có tracking ở F và AK', (sheet.match(new RegExp(nr.tracking, 'g')) || []).length === 2);
   await page.click('[data-testid=o27-sync-btn]'); await page.waitForSelector('[data-testid=o27-preview] .o27-plan', { timeout: 8000 });
   ok(19, 'Đồng bộ lại cùng đơn → "Đơn đã đồng bộ", không ghi thêm', (await page.locator('[data-testid=o27-preview]').innerText()).includes('Đơn đã đồng bộ'));
   await page.keyboard.press('Escape'); await sleep(200);
@@ -130,8 +131,8 @@ try {
   await page.check('[data-testid=o27-auto]').catch(() => {}); await page.uncheck('[data-testid=o27-auto]'); await sleep(300);
 
   // Trang cũ vẫn ổn
-  await page.click('.topnav a:has-text("Orders")'); await page.waitForSelector('[data-testid=grid] tbody tr[data-stt]');
-  ok(23, 'Trang Order cũ vẫn hiển thị sau khi dùng Order 2027 (32 đơn)', (await page.locator('[data-testid=summary] span').first().innerText()).includes('32'));
+  const r23 = await fetch(BASE + '/api/t12/state');
+  ok(23, 'Luồng Order / đồng bộ T12 đã gỡ (API T12 không còn)', r23.status === 404, String(r23.status));
   ok(24, 'Không có lỗi JavaScript', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (e) { ok(99, 'Lỗi không mong đợi', false, e.message); await page.screenshot({ path: path.join(OUT, '27-error.png') }).catch(() => {}); }
 await browser.close();

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeDemoLabelPdf } from '../../server/pdf.js';
 
-const BASE = process.env.BASE_URL || 'http://localhost:5178';
+const BASE = process.env.BASE_URL || 'http://localhost:5190';
 const OUT = process.env.E2E_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'pod-e2e-'));
 const H = { 'x-pod-client': '1', 'content-type': 'application/json' };
 const results = [];
@@ -33,9 +33,10 @@ const pasteText = (text) => page.evaluate(t => { const dt = new DataTransfer(); 
 
 try {
   // 1–2
-  await page.goto(BASE + '/');
+  await page.goto(BASE + '/'); await page.waitForSelector('[data-testid=dashboard]'); // trang mặc định mới: Dashboard
+  await page.click('.side a[href="/orders"]');
   await page.waitForSelector('[data-testid=grid] tbody tr[data-stt]');
-  ok(1, 'Mở trang Orders (trang mặc định)', page.url().endsWith('/orders'), page.url());
+  ok(1, 'Mở trang Order từ Sidebar (đường dẫn /orders giữ nguyên)', page.url().endsWith('/orders'), page.url());
   await page.screenshot({ path: path.join(OUT, '01-orders.png') });
   ok(2, 'Có 30 đơn Demo', (await summaryTotal()) === 30 && (await apiOrders()).length === 30, `Tổng đơn = ${await summaryTotal()}`);
 
@@ -50,7 +51,7 @@ try {
   const acc = (await (await fetch(`${BASE}/api/accounts`)).json()).find(a => a.id === n.account_id);
   ok(5, 'Ánh xạ tài khoản đúng', n.team === acc.team && n.seller === acc.seller && n.acc_name === acc.acc_name && (await cell(31, 'acc_name').innerText()) === acc.acc_name, `${acc.alias} → ${n.team} / ${n.seller} / ${n.acc_name}`);
   const d = n.date; const expected = `${n.acc_name}_${n.buyer_id.replace(/_/g, '')}_${d.slice(8, 10)}${d.slice(5, 7)}${d.slice(2, 4)}`;
-  await page.click('text=Hôm nay'); await sleep(200);
+  await page.click('main button:has-text("Hôm nay")'); await sleep(200);
   await view('all');
   ok(6, 'Công thức Mã đơn', (await cell(31, 'ma_don').innerText()) === expected && n.ma_don === expected, expected);
 
@@ -94,15 +95,15 @@ try {
 
   // 16
   await view('didon');
-  await cell(31, 'status').dblclick(); await page.click('[data-testid=combo-list] li:text-is("Đã đi")'); await waitSaved();
-  ok(16, 'Đổi Status → Đã đi', (await cell(31, 'status').innerText()) === 'Đã đi');
+  const syncTxt = await cell(31, 'status').innerText(); await cell(31, 'status').dblclick(); await page.waitForTimeout(300);
+  ok(16, 'Cột Status = cột báo đồng bộ (chỉ xem, không mở ô sửa)', ['Chưa đồng bộ', 'Đang chờ', 'Đã đồng bộ'].includes(syncTxt) && !(await page.locator('[data-testid=combo-list]').count()), syncTxt);
 
   // 17–18
   await page.reload(); await page.waitForSelector('tr[data-stt="31"]');
   const after = (await apiOrders()).find(o => o.stt === 31);
   ok(17, 'Tải lại trình duyệt', true);
-  ok(18, 'Mọi chỉnh sửa vẫn còn', after.earning === 28.8 && after.cost === 11.99 && after.type === 'Sweatshirt' && after.size === 'L' && after.color === 'Sand' && after.ff === 'Pressify' && after.design_mt === designLink && after.status === 'Đã đi'
-    && (await cell(31, 'status').innerText()) === 'Đã đi' && (await cell(31, 'type').innerText()).includes('Sweatshirt'), JSON.stringify({ type: after.type, size: after.size, color: after.color, ff: after.ff, status: after.status, roi: after.roi?.toFixed(4) }));
+  ok(18, 'Mọi chỉnh sửa vẫn còn', after.earning === 28.8 && after.cost === 11.99 && after.type === 'Sweatshirt' && after.size === 'L' && after.color === 'Sand' && after.ff === 'Pressify' && after.design_mt === designLink && after.status === 'Chưa đi'
+    && (await cell(31, 'type').innerText()).includes('Sweatshirt'), JSON.stringify({ type: after.type, size: after.size, color: after.color, ff: after.ff, status: after.status, roi: after.roi?.toFixed(4) }));
 
   // 19–21
   await page.click('text=Export Excel');
@@ -138,7 +139,7 @@ try {
   await view('didon'); const n1 = await cell(31, 'note').innerText();
   await view('all'); const n2 = await cell(31, 'note').innerText();
   await view('finance'); const st = await cell(31, 'status').innerText(); const e3 = await cell(31, 'earning').innerText();
-  ok(25, 'Bốn view dùng chung dữ liệu', n1 === 'Ghi chú chung các view' && n2 === n1 && st === 'Đã đi' && e3 === '$28.80');
+  ok(25, 'Bốn view dùng chung dữ liệu', n1 === 'Ghi chú chung các view' && n2 === n1 && st === syncTxt && e3 === '$28.80');
 
   // Bổ sung: dán nhiều ô từ Google Sheets, hoàn tác, sắp xếp an toàn
   await page.click('text=Xoá lọc'); await view('didon');

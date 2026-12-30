@@ -3,7 +3,9 @@ export const colLetter = i => { let s = ''; i += 1; while (i > 0) { const m = (i
 export const colIndex = L => [...L.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
 // Tên sheet luôn đặt trong nháy đơn, GIỮ NGUYÊN khoảng trắng (vd. 'BẢNG GIÁ ' có dấu cách cuối)
 export const quote = title => `'${String(title).replace(/'/g, "''")}'`;
-export const LETTERS = Array.from({ length: 33 }, (_, i) => colLetter(i)); // A..AG
+export const NCOLS = 39; // SAN PM A:AM (bố cục 28/12/2026: thêm Sleeve/Special/Seller note FF, Tracking chuyển AG → AK, thêm ID Pressify/Base Code FF)
+export const LETTERS = Array.from({ length: NCOLS }, (_, i) => colLetter(i)); // A..AM
+export const LAST_LETTER = colLetter(NCOLS - 1);
 // Ngày ISO <-> số ngày kiểu Google Sheets (gốc 30/12/1899)
 export const isoToSerial = iso => { const [y, m, d] = iso.split('-').map(Number); return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000); };
 export const serialToIso = n => new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000).toISOString().slice(0, 10);

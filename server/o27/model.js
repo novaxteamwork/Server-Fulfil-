@@ -1,5 +1,5 @@
 // Dữ liệu Order 2027: đơn (dùng chung bảng orders — không tạo đơn trùng) + dòng sản phẩm (o27_items)
-// + ánh xạ sang cột A:AG của SAN PM + kiểm tra đầy đủ thông tin (KHÔNG chặn đồng bộ).
+// + ánh xạ sang cột A:AM của SAN PM + kiểm tra đầy đủ thông tin (KHÔNG chặn đồng bộ).
 import { getSetting, setSetting, tx } from '../db.js';
 import { COLS, COL_BY_KEY, COL_BY_LETTER } from './template.js';
 import { isoToSerial } from './a1.js';
@@ -24,8 +24,19 @@ export function defaultO27(mode) {
     auto_sync: false, new_only: true, activation_at: null, confirmed_at: null, confirmed_dest: null,
     date_fallback: false, f_source: 'tracking', default_qty: null, paused: null, last_success: null, last_error: null };
 }
-export function o27Settings(db, mode) { return { ...defaultO27(mode), ...getSetting(db, 'o27', {}) }; }
-export function saveO27Settings(db, mode, patch) { const next = { ...o27Settings(db, mode), ...patch }; setSetting(db, 'o27', next); return next; }
+// dest: nơi ghi của một Team (Multi-Team) — cùng engine, cấu hình riêng; không có dest = nơi ghi Order 2027 hiện tại
+const DEST_KEYS = ['spreadsheet_id', 'gid', 'sheet_name', 'auto_sync', 'new_only', 'activation_at', 'confirmed_at', 'confirmed_dest', 'paused', 'last_success', 'last_error', 'team_value', 'team_id'];
+export function o27Settings(db, mode, dest) {
+  const base = { ...defaultO27(mode), ...getSetting(db, 'o27', {}) };
+  if (!dest) return base;
+  const out = { ...base }; for (const k of DEST_KEYS) out[k] = dest[k] ?? null;
+  out.gid = Number(dest.gid); out.new_only = true; out.dest = dest;
+  return out;
+}
+export function saveO27Settings(db, mode, patch, dest) {
+  if (dest) { dest.save(patch); Object.assign(dest, patch); return o27Settings(db, mode, dest); }
+  const next = { ...o27Settings(db, mode), ...patch }; setSetting(db, 'o27', next); return next;
+}
 
 const ITEM_FIELDS = ['loai_ao', 'size', 'so_mat', 'color', 'qty', 'phi_phat_sinh', 'trang_thai', 'cong_nghe', 'nha_in', 'design_mt', 'design_ms', 'mockup_mt', 'mockup_ms', 'image_mt', 'image_ms', 'variant'];
 export const EDITABLE = new Set([...ITEM_FIELDS, 'date', 'team', 'seller', 'acc_name', 'buyer_id', 'earning', 'tracking']);
@@ -108,7 +119,7 @@ export function businessValues(r, cfg) {
   const trk = normTracking(r.tracking);
   return {
     month: date ? Number(date.slice(5, 7)) : null,
-    date, team: r.x_team ?? teamValue(r.o_team || r.a_team), seller: r.x_seller ?? (r.o_seller || r.a_seller || ''), acc_name: r.acc_name || '',
+    date, team: r.x_team ?? (cfg.team_value || teamValue(r.o_team || r.a_team)), seller: r.x_seller ?? (r.o_seller || r.a_seller || ''), acc_name: r.acc_name || '',
     id_pm: cfg.f_source === 'order_id' ? (r.marketplace_order_id || '') : trk, buyer_id: r.buyer_id || '',
     loai_ao: r.loai_ao || '', size: r.size || '', so_mat: r.so_mat || '', color: r.color || '',
     qty: r.qty ?? (cfg.default_qty ? Number(cfg.default_qty) : null), earning: first ? r.earning ?? null : null, phi_phat_sinh: r.phi_phat_sinh ?? null,
@@ -125,7 +136,7 @@ export function protectedLetters(tpl) {
   for (const p of tpl.protectedRanges || []) {
     const r = p.range || {}; if (p.warningOnly) continue;
     if ((r.startRowIndex ?? 0) > 1 || (r.endRowIndex !== undefined && r.endRowIndex < 1000)) continue;
-    for (let c = r.startColumnIndex ?? 0; c < (r.endColumnIndex ?? 33) && c < 33; c++) out.add(COLS[c].letter);
+    for (let c = r.startColumnIndex ?? 0; c < (r.endColumnIndex ?? COLS.length) && c < COLS.length; c++) out.add(COLS[c].letter);
   }
   return out;
 }
@@ -142,7 +153,8 @@ export function cellPlan(vals, tpl, cfg) {
     let role = c.role;
     if (hasFormula && role !== 'auto') role = 'formula-col'; // bảng có công thức ở cột này → giữ nguyên
     if (prot.has(c.letter) && !hasFormula) { cells.push({ letter: c.letter, key: c.key, header, category: 'auto', note: 'Cột được bảo vệ trên Google Sheets (tự động/Apps Script) — ứng dụng không ghi' }); continue; }
-    if (role === 'auto' || role === 'formula-col') { cells.push({ letter: c.letter, key: c.key, header, category: hasFormula ? 'formula' : 'auto', note: hasFormula ? `Giữ công thức: ${String(tc.formula.text).slice(0, 80)}` : 'Tự động trên Google Sheets / Apps Script — ứng dụng không ghi' }); continue; }
+    if (role === 'sheet' && !hasFormula) { cells.push({ letter: c.letter, key: c.key, header, category: 'auto', note: 'Người bán điền trên SAN PM — ứng dụng không ghi' }); continue; }
+    if (role === 'auto' || role === 'formula-col' || role === 'sheet') { cells.push({ letter: c.letter, key: c.key, header, category: hasFormula ? 'formula' : 'auto', note: hasFormula ? `Giữ công thức: ${String(tc.formula.text).slice(0, 80)}` : 'Tự động trên Google Sheets / Apps Script — ứng dụng không ghi' }); continue; }
     if (role === 'month') {
       const v = vals.month;
       cells.push(v ? { letter: c.letter, key: c.key, header, category: 'write', value: { num: v }, display: String(v), source: 'Tính từ cột B' } : { letter: c.letter, key: c.key, header, category: 'empty', note: 'Không có ngày → để trống' });
@@ -216,16 +228,16 @@ export const cellFields = cd => (cd.userEnteredFormat ? LABEL_FIELDS : 'userEnte
 
 export function cellValueToSheet(value) {
   if ('num' in value) return { userEnteredValue: { numberValue: value.num } };
-  if ('link' in value && value.color === 'blue') return { userEnteredValue: { formulaValue: mockupFormula(value.link) }, userEnteredFormat: MOCKUP_FORMAT };
-  if ('link' in value) return { userEnteredValue: { formulaValue: labelFormula(value.link) }, userEnteredFormat: LABEL_FORMAT };
+  // Label / Mockup: ghi NGUYÊN link Drive gốc (không rút gọn thành "PDF"/"Mockup", không đổi định dạng ô)
+  if ('link' in value) return { userEnteredValue: { stringValue: String(value.link) } };
   return { userEnteredValue: { stringValue: value.str } }; // stringValue: không bao giờ bị hiểu là công thức/số (giữ số 0 đầu, không dạng 9.4E+21)
 }
 
 const SYNC_LABEL = { pending: 'Chờ đồng bộ', writing: 'Chờ đồng bộ', verify: 'Chờ đồng bộ', synced: 'Đã đồng bộ', error: 'Lỗi đồng bộ', duplicate: 'Trùng đơn', review: 'Cần kiểm tra', label_updated: 'Label cập nhật' };
 export const syncLabel = s => SYNC_LABEL[s] || 'Chưa đồng bộ';
 
-export function listRows(db, mode, tpl, { orderIds } = {}) {
-  const cfg = o27Settings(db, mode);
+export function listRows(db, mode, tpl, { orderIds, dest } = {}) {
+  const cfg = o27Settings(db, mode, dest);
   const ids = orderIds || db.prepare('SELECT id FROM orders WHERE deleted_at IS NULL').all().map(r => r.id);
   ensureItems(db, ids, tpl);
   const rows = orderIds ? ids.flatMap(id => db.prepare(`${ROW_SQL} AND o.id = ? ORDER BY i.pos, i.id`).all(id)) : db.prepare(`${ROW_SQL} ORDER BY o.stt, i.pos, i.id`).all();
@@ -248,7 +260,7 @@ export function listRows(db, mode, tpl, { orderIds } = {}) {
     return {
       id: r.id, order_id: r.order_id, stt: r.stt, pos: r.pos, first: vals._first, hint: r.hint, label_versions: r.label_versions, marketplace_order_id: r.marketplace_order_id,
       created_at: r.order_created_at,
-      ...Object.fromEntries(COLS.map(c => [c.key, c.role === 'auto' ? null : vals[c.key] ?? null])),
+      ...Object.fromEntries(COLS.map(c => [c.key, c.role === 'auto' || c.role === 'sheet' ? null : vals[c.key] ?? null])),
       sync: { status, label: syncLabel(status), row: s?.destination_row_number || null, error: s?.last_error || null, at: s?.synchronization_timestamp || null, retries: s?.retry_count || 0 },
       mockup: r.mk ? { id: r.mk.id, status: r.mk.mockup_front_upload_status, url: r.mk.mockup_front_drive_url || null, filename: r.mk.mockup_front_filename || null, error: r.mk.mockup_front_error || null,
         width: r.mk.width, height: r.mk.height, auto: vals._mockupAuto, sheet: r.mk.sheet_status || '', thumb: r.mk.local_path ? `/api/o27/mockups/${r.mk.id}/image` : null } : null,

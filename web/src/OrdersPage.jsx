@@ -5,6 +5,9 @@ import { COLS, COL, VIEWS, ALL_KEYS, isEditable, cellText, sortValue, toTSV, fmt
 import { Modal, Popover, PdfViewer, ImagePreview, copyText, openDrive } from './ui.jsx';
 import { enrichOrder, normalizeField, driveId } from '../../server/logic.js';
 import { useT12, T12Bar, T12PreviewModal, T12_COLOR } from './T12Sync.jsx';
+const SYNC_COL = { ...COL.status, title: 'Đồng bộ', kind: 'sync', optionKey: null, width: 118 };
+const SYNC_LABELS = ['Đã đồng bộ', 'Đang chờ', 'Đang đồng bộ', 'Chưa đồng bộ', 'Lỗi đồng bộ', 'Trùng đơn', 'Cần kiểm tra', 'Label cập nhật'];
+const SYNC_SUMMARY = ['Đã đồng bộ', 'Đang chờ', 'Chưa đồng bộ', 'Lỗi đồng bộ', 'Cần kiểm tra'];
 
 const PREF_KEY = 'pod.prefs.v1';
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch { return {}; } };
@@ -77,17 +80,20 @@ export default function OrdersPage({ state, refreshState, notify }) {
   // ---------- Lọc + sắp xếp ----------
   const view = VIEWS.find(v => v.id === prefs.view) || VIEWS[0];
   const hidden = new Set(prefs.hidden?.[view.id] ?? (view.id === 'all' ? ['reserved_y'] : []));
-  const columns = view.keys.filter(k => !hidden.has(k)).map(k => COL[k]);
+  // Cột P "Status" trên trang Order = cột BÁO ĐỒNG BỘ (Poshmark US T12) — chỉ xem, không sửa tay
+  const columns = view.keys.filter(k => !hidden.has(k)).map(k => (k === 'status' ? SYNC_COL : COL[k]));
   const frozen = Math.min(prefs.frozen?.[view.id] ?? DEFAULT_FROZEN[view.id], columns.length);
   const pasteKeys = view.id === 'all' ? ALL_KEYS : columns.map(c => c.key);
 
+  const syncSig = t12 ? Object.entries(t12.byOrder).map(([k, v]) => `${k}:${v.label}`).join('|') : '';
+  const ordersView = useMemo(() => orders.map(o => ({ ...o, status: t12?.byOrder[o.id]?.label || 'Chưa đồng bộ' })), [orders, syncSig]); // eslint-disable-line react-hooks/exhaustive-deps
   const distinct = key => [...new Set(orders.map(o => o[key]).filter(Boolean))].sort();
   const rows = useMemo(() => {
     const q = f.q.trim().toLowerCase();
-    let r = orders.filter(o =>
+    let r = ordersView.filter(o =>
       (!f.from || (o.date && o.date >= f.from)) && (!f.to || (o.date && o.date <= f.to)) &&
       (!f.team || o.team === f.team) && (!f.seller || o.seller === f.seller) && (!f.acc || o.acc_name === f.acc) &&
-      (!f.ff || o.ff === f.ff) && (!f.status || o.status === f.status) &&
+      (!f.ff || o.ff === f.ff) && (!f.status || !SYNC_LABELS.includes(f.status) || o.status === f.status) &&
       (!q || COLS.some(c => cellText(o, c).toLowerCase().includes(q))));
     const s = prefs.sort;
     if (s?.key && COL[s.key]) {
@@ -95,10 +101,10 @@ export default function OrdersPage({ state, refreshState, notify }) {
       r = [...r].sort((a, b) => { const x = sortValue(a, col), y = sortValue(b, col); if (x === y) return a.stt - b.stt; if (x === null) return 1; if (y === null) return -1; return (x < y ? -1 : 1) * dir; });
     }
     return r;
-  }, [orders, f, prefs.sort]);
+  }, [ordersView, f, prefs.sort]);
   const onSort = key => setPref('sort', s => (s.key !== key ? { key, dir: 'asc' } : s.dir === 'asc' ? { key, dir: 'desc' } : { key: null, dir: null }));
 
-  const counts = useMemo(() => ({ total: rows.length, chua: rows.filter(o => o.status === 'Chưa đi').length, da: rows.filter(o => o.status === 'Đã đi').length, loi: rows.filter(o => o.status === 'Lỗi').length }), [rows]);
+  const counts = useMemo(() => { const c = { total: rows.length }; for (const o of rows) c[o.status] = (c[o.status] || 0) + 1; return c; }, [rows]);
   const statusColor = useCallback(v => opts.status.find(s => s.value === v)?.color || '#6b7280', [opts]);
   const selectedRows = () => rows.filter(r => rowSel.has(r.id));
 
@@ -161,11 +167,11 @@ export default function OrdersPage({ state, refreshState, notify }) {
 
   // Cột STT: chấm trạng thái đồng bộ Poshmark US T12 (không thêm cột, không đổi dữ liệu xuất)
   const renderSheetStt = useCallback((col, row) => {
-    if (col.kind !== 'stt' || !t12) return undefined;
-    const x = t12.byOrder[row.id]; const label = x?.label || 'Chưa đồng bộ';
+    if (col.kind !== 'sync' || !t12) return undefined;
+    const x = t12.byOrder[row.id]; const label = row.status;
     const miss = ['type', 'size', 'color', 'ff', 'design_mt'].filter(k => !row[k]).map(k => COL[k].title);
-    const tip = `Poshmark US T12: ${label}${x?.row ? ` (dòng ${x.row})` : ''}${x?.error ? `\n${x.error}` : ''}\n${miss.length ? `Chưa đủ thông tin đi đơn: thiếu ${miss.join(', ')}` : 'Đủ thông tin đi đơn'}`;
-    return <span className="stt" title={tip} data-t12={label}>{row.stt}<i className="t12dot" style={{ background: T12_COLOR[label] }} /></span>;
+    const tip = `Poshmark US T12: ${label}${x?.row ? ` (dòng ${x.row})` : ''}${x?.origin === 'sheet' ? ' — có sẵn trên Sheet (seller nhập)' : ''}${x?.mockup === 'pending' ? '\nMockup MT: chờ upload — sẽ tự bổ sung cột U' : ''}${x?.error ? `\n${x.error}` : ''}\n${miss.length ? `Chưa đủ thông tin đi đơn: thiếu ${miss.join(', ')}` : 'Đủ thông tin đi đơn'}`;
+    return <span className="badge" title={tip} data-t12={label} style={{ '--c': T12_COLOR[label] }}>{label}</span>;
   }, [t12]);
   const labelBtn = useRef(null), exportBtn = useRef(null);
   const savingText = saving.pending ? 'Đang lưu…' : saving.error ? `⚠ Lỗi lưu` : saving.last ? `✓ Đã lưu ${saving.last.toLocaleTimeString('vi-VN')}` : '✓ Tự động lưu';
@@ -175,9 +181,7 @@ export default function OrdersPage({ state, refreshState, notify }) {
       <div className="toolbar">
         <div className="summary" data-testid="summary">
           <span>Tổng đơn <b>{counts.total}</b></span>
-          <span style={{ '--c': statusColor('Chưa đi') }} className="dot">Chưa đi <b>{counts.chua}</b></span>
-          <span style={{ '--c': statusColor('Đã đi') }} className="dot">Đã đi <b>{counts.da}</b></span>
-          <span style={{ '--c': statusColor('Lỗi') }} className="dot">Lỗi <b>{counts.loi}</b></span>
+          {SYNC_SUMMARY.map(l => <span key={l} style={{ '--c': T12_COLOR[l] }} className="dot" data-testid={`sum-${l}`}>{l} <b>{counts[l] || 0}</b></span>)}
         </div>
         <div className="sep" />
         <label className="f">Từ <input type="date" value={f.from} onChange={e => setF('from', e.target.value)} aria-label="Từ ngày" /></label>
@@ -187,7 +191,7 @@ export default function OrdersPage({ state, refreshState, notify }) {
         <Sel label="Seller" v={f.seller} on={v => setF('seller', v)} list={distinct('seller')} />
         <Sel label="Tài khoản" v={f.acc} on={v => setF('acc', v)} list={distinct('acc_name')} />
         <Sel label="FF" v={f.ff} on={v => setF('ff', v)} list={[...new Set([...opts.ff, ...distinct('ff')])]} />
-        <Sel label="Trạng thái" v={f.status} on={v => setF('status', v)} list={opts.status.map(s => s.value)} />
+        <Sel label="Đồng bộ" v={f.status} on={v => setF('status', v)} list={SYNC_LABELS} />
         <input className="search" placeholder="Tìm kiếm (ID Cus., tracking, mã đơn…)" value={f.q} onChange={e => setF('q', e.target.value)} />
         {Object.values(f).some(Boolean) && <button className="sm link" onClick={() => setPref('filters', EMPTY_F)}>Xoá lọc</button>}
         <div className="grow" />
@@ -325,8 +329,8 @@ export function UploadLabelModal({ state, onClose, onDone, notify }) {
 }
 
 function BulkEditModal({ rows, opts, onClose, onApply }) {
-  const fields = COLS.filter(c => isEditable(c) && !['label_url'].includes(c.key));
-  const [field, setField] = useState('status');
+  const fields = COLS.filter(c => isEditable(c) && !['label_url', 'status'].includes(c.key)); // Status = cột báo đồng bộ (không sửa tay)
+  const [field, setField] = useState('type');
   const [value, setValue] = useState('');
   const col = COL[field];
   const list = col.kind === 'status' ? opts.status.map(s => s.value) : col.optionKey ? opts[col.optionKey] : null;

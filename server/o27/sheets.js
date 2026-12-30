@@ -6,35 +6,44 @@ import { parseRange, colLetter, quote } from './a1.js';
 
 const SH = 'https://sheets.googleapis.com/v4/spreadsheets';
 export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
-export const hasSheetsScope = db => String(tokens(db)?.scope || '').split(/\s+/).includes(SHEETS_SCOPE);
+export const hasSheetsScope = (db, cid = null) => String(tokens(db, cid)?.scope || '').split(/\s+/).includes(SHEETS_SCOPE);
 
 // Lỗi "không chắc kết quả" (mạng/timeout/5xx): yêu cầu có thể đã được Google áp dụng
 export const isUncertain = e => !e.status || e.status >= 500 || e.name === 'TimeoutError' || /fetch failed|timeout|ECONN|socket/i.test(e.message || '');
 
 // Hạn mức Google Sheets: 60 lần đọc/phút và 60 lần ghi/phút cho mỗi người dùng → giữ dưới mức đó
-const LIMIT = { read: 50, write: 50 }; const calls = { read: [], write: [] };
+export const LIMIT = { read: 45, write: 45 }; const calls = { read: [], write: [] }; // dùng chung cho MỌI team/module (cùng một tài khoản Google)
+export function setSheetsQuota({ read, write } = {}) { if (read > 0) LIMIT.read = Math.min(300, Number(read)); if (write > 0) LIMIT.write = Math.min(300, Number(write)); }
+export const quotaUsage = () => { const t = Date.now(); return { read: calls.read.filter(x => t - x < 60000).length, write: calls.write.filter(x => t - x < 60000).length, limit: { ...LIMIT } }; };
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 export const rateInfo = { waitingUntil: null };
-async function takeSlot(kind) {
+// Hai tầng quota: theo Google Cloud Project (chung mọi connection) + theo từng Google Account (connection).
+// LIMIT = giới hạn mỗi tài khoản (Admin chỉnh được); PROJECT_LIMIT = trần chung của project.
+export const PROJECT_LIMIT = { read: 240, write: 240 }; const perConn = new Map();
+const bucket = cid => { const k = cid || 'legacy'; if (!perConn.has(k)) perConn.set(k, { read: [], write: [] }); return perConn.get(k); };
+async function takeSlot(kind, cid = null) {
   for (;;) {
-    const t = Date.now(); const q = calls[kind];
+    const t = Date.now(); const q = bucket(cid)[kind]; const g = calls[kind];
     while (q.length && t - q[0] >= 60000) q.shift();
-    if (q.length < LIMIT[kind]) { q.push(t); rateInfo.waitingUntil = null; return; }
-    const wait = 60000 - (t - q[0]) + 50; rateInfo.waitingUntil = new Date(t + wait).toISOString();
+    while (g.length && t - g[0] >= 60000) g.shift();
+    if (q.length < LIMIT[kind] && g.length < PROJECT_LIMIT[kind]) { q.push(t); g.push(t); rateInfo.waitingUntil = null; return; }
+    const head = q.length >= LIMIT[kind] ? q[0] : g[0];
+    const wait = 60000 - (t - head) + 50; rateInfo.waitingUntil = new Date(t + wait).toISOString();
     await sleepMs(wait);
   }
 }
+export const quotaByConnection = () => { const t = Date.now(); return Object.fromEntries([...perConn.entries()].map(([k, v]) => [k, { read: v.read.filter(x => t - x < 60000).length, write: v.write.filter(x => t - x < 60000).length }])); };
 export class LiveSheets {
-  constructor(db, spreadsheetId) { this.db = db; this.id = spreadsheetId; this.writes = 0; }
+  constructor(db, spreadsheetId, cid = null) { this.db = db; this.id = spreadsheetId; this.cid = cid; this.writes = 0; } // cid: Google connection của nơi ghi
   async call(path, opts = {}) {
     const kind = opts.method === 'POST' ? 'write' : 'read';
     for (let attempt = 0; ; attempt++) {
-      await takeSlot(kind);
-      try { return await gapi(this.db, `${SH}/${encodeURIComponent(this.id)}${path}`, { ...opts, signal: AbortSignal.timeout(opts.timeout || 30000) }); }
+      await takeSlot(kind, this.cid);
+      try { return await gapi(this.db, `${SH}/${encodeURIComponent(this.id)}${path}`, { ...opts, cid: this.cid, signal: AbortSignal.timeout(opts.timeout || 30000) }); }
       catch (e) {
         // 429 = Google từ chối (chưa áp dụng) → chờ rồi gửi lại an toàn, kể cả lệnh ghi
         if (e.status !== 429 || attempt >= 2) throw e;
-        const wait = 20000 * (attempt + 1); rateInfo.waitingUntil = new Date(Date.now() + wait).toISOString();
+        const wait = (e.retryAfter ? e.retryAfter * 1000 : 20000 * (attempt + 1)) + Math.floor(Math.random() * 2000); rateInfo.waitingUntil = new Date(Date.now() + wait).toISOString();
         await sleepMs(wait);
       }
     }
@@ -148,7 +157,7 @@ export class FakeSheets {
             const key = `${range.startRowIndex + i},${range.startColumnIndex + j}`; const cl = sh.cells[key] || (sh.cells[key] = {});
             if (fields.includes('userEnteredValue')) { if (v.userEnteredValue) cl.uev = v.userEnteredValue; else delete cl.uev; }
             if (fields.includes('textFormatRuns')) { if (v.textFormatRuns) cl.runs = v.textFormatRuns; else delete cl.runs; }
-            if (fields.includes('userEnteredFormat') && v.userEnteredFormat) { const f = v.userEnteredFormat; cl.fmt = { ...(cl.fmt || {}), ...(f.horizontalAlignment ? { horizontalAlignment: f.horizontalAlignment } : {}), textFormat: { ...(cl.fmt?.textFormat || {}), ...(f.textFormat || {}) } }; }
+            if (fields.includes('userEnteredFormat') && v.userEnteredFormat) { const f = v.userEnteredFormat; cl.fmt = { ...(cl.fmt || {}), ...(f.horizontalAlignment ? { horizontalAlignment: f.horizontalAlignment } : {}), ...(f.numberFormat ? { numberFormat: f.numberFormat } : {}), textFormat: { ...(cl.fmt?.textFormat || {}), ...(f.textFormat || {}) } }; }
           }));
         } else if (rq.insertDimension) {
           const { range: d, inheritFromBefore } = rq.insertDimension; const sh = this.sheet(d.sheetId); const n = d.endIndex - d.startIndex;
@@ -174,7 +183,7 @@ export class FakeSheets {
 export const SPEC_HEADERS = ['Month', 'Date (*) dd/mm/yyyy', 'Team (*)', 'Seller (*)', 'Tên acc (*)', 'ID POSHMARK/DEPOP (*)', 'ID Cus.(*)', 'ID Order',
   'Loại áo (*)', 'Size (*)', 'Số mặt (*)', 'Color (*)', 'Số lượng (*)', 'Earning (*)', 'Base Cost', 'handle fee', 'Phí phát sinh', 'Total cost', 'ROI',
   'Trạng Thái (*)', 'Công Nghệ IN (*)', 'Nhà in (*)', 'Key', 'Mã code', 'Label (*)', 'Design MT (*)', 'Design MS (*)', 'Mockup MT (*)', 'Mockup MS (*)',
-  'Image MT (*)', 'Image MS (*)', 'Variant', 'Tracking'];
+  'Image MT (*)', 'Image MS (*)', 'Sleeve Left', 'Sleeve Right', 'Special Design', 'Variant', 'Seller note FF', 'Tracking', 'ID Pressify', 'Base Code FF'];
 export function fakeSanPm({ historical = 3, rows = 300 } = {}) {
   const cells = {};
   const hdrFmt = { backgroundColor: { red: 0.8, green: 0.25, blue: 0.2 }, textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, fontFamily: 'Arial', fontSize: 10, bold: true }, horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE', wrapStrategy: 'WRAP' };
@@ -191,7 +200,7 @@ export function fakeSanPm({ historical = 3, rows = 300 } = {}) {
     const r = 1 + i, put = (c, uev) => { cells[`${r},${c}`] = { ...(cells[`${r},${c}`] || {}), uev }; };
     put(1, { numberValue: 46300 + i }); put(2, { stringValue: 'Team NovaX' }); put(3, { stringValue: 'Thơ' }); put(4, { stringValue: 'DEMO' + i }); put(5, { stringValue: '940000000000000000000' + i });
     put(6, { stringValue: 'lich_su_' + i }); put(8, { stringValue: 'T-Shirt' }); put(9, { stringValue: 'L' }); put(10, { stringValue: '1' }); put(11, { stringValue: 'Black' }); put(12, { numberValue: 1 }); put(13, { numberValue: 20 });
-    put(19, { stringValue: 'Đã đi' }); put(21, { stringValue: 'MKP' }); put(32, { stringValue: '940000000000000000000' + i });
+    put(19, { stringValue: 'Đã đi' }); put(21, { stringValue: 'MKP' }); put(36, { stringValue: '940000000000000000000' + i });
   }
   cells['4,16'] = { uev: { numberValue: 2 } }; // một ô "Phí phát sinh" lẻ ở dòng 5 (không phải dòng trống an toàn)
   const rule = [['RULE ĐIỀN FORM (giả lập)'], ['ID POSHMARK/DEPOP', 'Sao chép chính xác mã ID TRACKING. Không thêm khoảng trắng.'], ['Earning', 'Chỉ nhập ở dòng đầu tiên của đơn.']];
@@ -200,8 +209,8 @@ export function fakeSanPm({ historical = 3, rows = 300 } = {}) {
     spreadsheetId: 'DEMO-FAKE-SAN-PM', title: 'Bảng giả lập (Demo) — KHÔNG phải bảng thật', timeZone: 'Asia/Ho_Chi_Minh',
     prices: { 'T-Shirt-L-1-MKP': 7.5, 'Hoodie-XL-2-MKP': 16 },
     sheets: [
-      { sheetId: 0, title: 'SAN PM', rowCount: rows, colCount: 33, frozenRows: 1, frozenCols: 2, cells, spill: { O: 'base', P: 'fee', R: 'total', S: 'roi', X: 'code' },
-        colWidths: { 1: 92, 5: 190, 6: 120, 24: 110, 32: 190 }, rowHeights: { 0: 42 }, hiddenCols: [],
+      { sheetId: 0, title: 'SAN PM', rowCount: rows, colCount: SPEC_HEADERS.length, frozenRows: 1, frozenCols: 2, cells, spill: { O: 'base', P: 'fee', R: 'total', S: 'roi', X: 'code' },
+        colWidths: { 1: 92, 5: 190, 6: 120, 24: 110, 36: 190 }, rowHeights: { 0: 42 }, hiddenCols: [],
         conditionalFormats: [{ ranges: [{ sheetId: 0, startRowIndex: 1, startColumnIndex: 19, endColumnIndex: 20 }], booleanRule: { condition: { type: 'TEXT_EQ', values: [{ userEnteredValue: 'Đã đi' }] }, format: { backgroundColor: { red: 0.8, green: 0.94, blue: 0.8 } } } }],
         protectedRanges: [{ range: { sheetId: 0, startRowIndex: 0, endRowIndex: 1 }, description: 'Tiêu đề', warningOnly: false }], merges: [] },
       { sheetId: 220006006, title: 'RULE ĐIỀN FORM', rowCount: 50, colCount: 5, cells: ruleCells },
@@ -210,8 +219,8 @@ export function fakeSanPm({ historical = 3, rows = 300 } = {}) {
   };
 }
 
-export function sheetsFor(mode, db, spreadsheetId, fakeFile) {
+export function sheetsFor(mode, db, spreadsheetId, fakeFile, cid = null) {
   if (mode !== 'live') return FakeSheets.load(fakeFile, () => fakeSanPm()); // Demo: không bao giờ gọi Google Sheets
-  return new LiveSheets(db, spreadsheetId);
+  return new LiveSheets(db, spreadsheetId, cid);
 }
 export { quote };

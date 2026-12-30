@@ -227,10 +227,8 @@ test('Đồng bộ đơn mới: cột AB = HYPERLINK "Mockup" (xanh #1A73E8, đ�
   assert.equal(r[0].status, 'synced', r[0].message);
   const sh = ctx().sheets.s.sheets[0]; const row = r[0].rows[0]; const at = L => sh.cells[`${row - 1},${COLS.find(x => x.letter === L).index}`];
   const url = mockups(id)[0].mockup_front_drive_url;
-  assert.equal(at('AB').uev.formulaValue, `=HYPERLINK("${url}","Mockup")`);
-  assert.deepEqual(at('AB').fmt.textFormat.foregroundColorStyle.rgbColor, { red: 26 / 255, green: 115 / 255, blue: 232 / 255 });
-  assert.equal(at('AB').fmt.textFormat.bold, true); assert.equal(at('AB').fmt.horizontalAlignment, 'CENTER');
-  assert.match(at('Y').uev.formulaValue, /,"PDF"\)$/);
+  assert.equal(at('AB').uev.stringValue, url, 'AB = link Drive gốc');
+  assert.match(at('Y').uev.stringValue, /^https:\/\/drive\.google\.com\//, 'Y = link Drive gốc');
   for (const L of ['Z', 'AA', 'AC', 'AD', 'AE']) assert.equal(at(L)?.uev, undefined, L);
   assert.ok(!JSON.stringify(sh.cells).includes('cloudfront'), 'không ghi link ảnh tạm trong email lên Sheets');
 });
@@ -252,7 +250,7 @@ test('Dòng ĐÃ đồng bộ trước khi có ảnh: chỉ điền ô AB còn t
   const out = await E.fillMockupCells(ctx(), [id]);
   assert.deepEqual(out.map(x => x.status).sort(), ['seller_filled', 'written']);
   const sh = ctx().sheets.s.sheets[0];
-  assert.match(sh.cells[`${r1 - 1},${ab}`].uev.formulaValue, /,"Mockup"\)$/);
+  assert.match(sh.cells[`${r1 - 1},${ab}`].uev.stringValue, /^https:\/\/drive\.google\.com\//, 'AB = link Drive gốc');
   assert.equal(sh.cells[`${r2 - 1},${ab}`].uev.stringValue, 'https://drive.google.com/seller-own', 'không ghi đè Mockup MT người bán nhập');
   const after = JSON.stringify(Object.fromEntries(Object.entries(sh.cells).filter(([k]) => Number(k.split(',')[1]) !== ab)));
   assert.equal(after, before, 'chỉ cột AB thay đổi; không tạo dòng mới');
