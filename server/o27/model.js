@@ -4,6 +4,7 @@ import { getSetting, setSetting, tx } from '../db.js';
 import { COLS, COL_BY_KEY, COL_BY_LETTER } from './template.js';
 import { isoToSerial } from './a1.js';
 import { fmtDateBy, parseDateBy } from './fmt.js';
+import { IMAGE_LETTERS } from './layout.js';
 
 export const datePattern = tpl => tpl?.columns?.[1]?.cellFormat?.numberFormat?.pattern || 'dd/mm/yyyy';
 // Khớp giá trị với dropdown: đúng nguyên văn, hoặc chỉ khác hoa/thường/khoảng trắng → dùng đúng giá trị của dropdown
@@ -133,10 +134,12 @@ export function businessValues(r, cfg) {
 // Cột được bảo vệ (không chỉ cảnh báo) phủ toàn bộ vùng dữ liệu (từ dòng 2 trở đi) → ứng dụng không ghi
 export function protectedLetters(tpl) {
   const out = new Set();
+  // vùng bảo vệ theo cột THẬT; tpl.layout.phys (nếu có) cho biết cột logic nằm ở cột thật nào
+  const phys = tpl.layout?.phys; const hi = phys ? Math.max(COLS.length, ...phys.filter(x => x !== null).map(x => x + 1)) : COLS.length;
   for (const p of tpl.protectedRanges || []) {
-    const r = p.range || {}; if (p.warningOnly) continue;
+    const r = p.range || {}; if (p.warningOnly || p.canEdit) continue; // vùng bảo vệ mà tài khoản đang kết nối ĐƯỢC sửa → không chặn
     if ((r.startRowIndex ?? 0) > 1 || (r.endRowIndex !== undefined && r.endRowIndex < 1000)) continue;
-    for (let c = r.startColumnIndex ?? 0; c < (r.endColumnIndex ?? COLS.length) && c < COLS.length; c++) out.add(COLS[c].letter);
+    for (let c = r.startColumnIndex ?? 0; c < (r.endColumnIndex ?? hi) && c < hi; c++) { const i = phys ? phys.indexOf(c) : c; if (i >= 0 && i < COLS.length) out.add(COLS[i].letter); }
   }
   return out;
 }
@@ -152,6 +155,7 @@ export function cellPlan(vals, tpl, cfg) {
     const hasFormula = !!tc.formula;
     let role = c.role;
     if (hasFormula && role !== 'auto') role = 'formula-col'; // bảng có công thức ở cột này → giữ nguyên
+    if (IMAGE_LETTERS.has(c.letter)) { cells.push({ letter: c.letter, key: c.key, header, category: hasFormula ? 'formula' : 'auto', note: 'Cột hiển thị ảnh (công thức trên Google Sheets) — ứng dụng không ghi' }); continue; }
     if (prot.has(c.letter) && !hasFormula) { cells.push({ letter: c.letter, key: c.key, header, category: 'auto', note: 'Cột được bảo vệ trên Google Sheets (tự động/Apps Script) — ứng dụng không ghi' }); continue; }
     if (role === 'sheet' && !hasFormula) { cells.push({ letter: c.letter, key: c.key, header, category: 'auto', note: 'Người bán điền trên SAN PM — ứng dụng không ghi' }); continue; }
     if (role === 'auto' || role === 'formula-col' || role === 'sheet') { cells.push({ letter: c.letter, key: c.key, header, category: hasFormula ? 'formula' : 'auto', note: hasFormula ? `Giữ công thức: ${String(tc.formula.text).slice(0, 80)}` : 'Tự động trên Google Sheets / Apps Script — ứng dụng không ghi' }); continue; }
@@ -184,7 +188,7 @@ export function cellPlan(vals, tpl, cfg) {
       continue;
     }
     let value, display = String(v);
-    if (c.key === 'date') { value = { num: isoToSerial(v) }; display = fmtDateBy(v, datePattern(tpl)); }
+    if (c.key === 'date') { value = { num: isoToSerial(v), numberFormat: dateNumberFormat(tpl) }; display = fmtDateBy(v, datePattern(tpl)); }
     else if (['qty', 'earning', 'phi_phat_sinh'].includes(c.key)) { value = { num: Number(v) }; display = c.key === 'earning' ? Number(v).toFixed(2) : String(v); }
     else if (c.key === 'so_mat' && /^\d+$/.test(String(v))) value = { num: Number(v) };
     else if (c.key === 'label') value = { link: v };
@@ -224,10 +228,16 @@ export function labelKey(url) {
   const u = labelUrlOf(url) || String(url || ''); if (!u) return '';
   const m = u.match(/\/d\/([\w-]{10,})/) || u.match(/[?&]id=([\w-]{10,})/); return m ? 'drive:' + m[1] : u.trim();
 }
-export const cellFields = cd => (cd.userEnteredFormat ? LABEL_FIELDS : 'userEnteredValue');
+export const cellFields = cd => (cd.userEnteredFormat?.textFormat ? LABEL_FIELDS : cd.userEnteredFormat?.numberFormat ? 'userEnteredValue,userEnteredFormat.numberFormat' : 'userEnteredValue');
+// Ngày ghi kèm ĐÚNG định dạng ngày của cột B trên file (chỉ numberFormat — không đổi màu/viền/font) → không bao giờ hiện số serial
+// kể cả khi ô đích bị mất định dạng ngày (vd. SAN PM Team Thảo dòng 3).
+export function dateNumberFormat(tpl) {
+  const nf = tpl?.columns?.[1]?.cellFormat?.numberFormat;
+  return nf && /DATE/.test(nf.type || '') && nf.pattern ? { type: nf.type, pattern: nf.pattern } : { type: 'DATE', pattern: 'dd"/"mm"/"yyyy' };
+}
 
 export function cellValueToSheet(value) {
-  if ('num' in value) return { userEnteredValue: { numberValue: value.num } };
+  if ('num' in value) return value.numberFormat ? { userEnteredValue: { numberValue: value.num }, userEnteredFormat: { numberFormat: value.numberFormat } } : { userEnteredValue: { numberValue: value.num } };
   // Label / Mockup: ghi NGUYÊN link Drive gốc (không rút gọn thành "PDF"/"Mockup", không đổi định dạng ô)
   if ('link' in value) return { userEnteredValue: { stringValue: String(value.link) } };
   return { userEnteredValue: { stringValue: value.str } }; // stringValue: không bao giờ bị hiểu là công thức/số (giữ số 0 đầu, không dạng 9.4E+21)

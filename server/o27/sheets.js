@@ -151,7 +151,7 @@ export class FakeSheets {
       for (const rq of requests) {
         if (rq.updateCells) {
           const { range, rows, fields } = rq.updateCells; const sh = this.sheet(range.sheetId);
-          for (const pr of sh.protectedRanges || []) { const p = pr.range; if (!pr.warningOnly && range.startRowIndex < (p.endRowIndex ?? 1e9) && range.endRowIndex > (p.startRowIndex ?? 0) && range.startColumnIndex < (p.endColumnIndex ?? 1e9) && range.endColumnIndex > (p.startColumnIndex ?? 0)) throw Object.assign(new Error('Google API 400: You are trying to edit a protected cell or object.'), { status: 400 }); }
+          for (const pr of sh.protectedRanges || []) { const p = pr.range; if (!pr.warningOnly && pr.requestingUserCanEdit !== true && range.startRowIndex < (p.endRowIndex ?? 1e9) && range.endRowIndex > (p.startRowIndex ?? 0) && range.startColumnIndex < (p.endColumnIndex ?? 1e9) && range.endColumnIndex > (p.startColumnIndex ?? 0)) throw Object.assign(new Error('Google API 400: You are trying to edit a protected cell or object.'), { status: 400 }); }
           if (range.endRowIndex > sh.rowCount) throw Object.assign(new Error('Google API 400: Range exceeds grid limits'), { status: 400 });
           rows.forEach((row, i) => row.values.forEach((v, j) => {
             const key = `${range.startRowIndex + i},${range.startColumnIndex + j}`; const cl = sh.cells[key] || (sh.cells[key] = {});

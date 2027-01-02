@@ -7,6 +7,7 @@ import { ROOT } from '../config.js';
 import { modeDir } from '../config.js';
 import { LETTERS, LAST_LETTER, NCOLS, colLetter, colIndex, quote } from './a1.js';
 import { SPEC_HEADERS } from './sheets.js';
+import { mappedSheets, normHeader, describeLayout } from './layout.js';
 
 // Vai trò từng cột trong luồng ứng dụng:
 //  order  = giá trị cấp đơn (lấy từ đơn/tài khoản), item = cấp dòng sản phẩm (người bán nhập),
@@ -67,13 +68,19 @@ function fmtSummary(f) {
 const uevText = u => (u ? u.formulaValue ?? u.stringValue ?? (u.numberValue !== undefined ? String(u.numberValue) : u.boolValue !== undefined ? String(u.boolValue) : '') : '');
 
 // Đọc mẫu thật (CHỈ ĐỌC). sheets: LiveSheets/FakeSheets. Không ghi gì lên Google Sheets.
-export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rulesGid = 220006006, pricingGid = 1680861876 } = {}) {
+export async function inspectTemplate(raw, { gid = 0, title = 'SAN PM', rulesGid = 220006006, pricingGid = 1680861876 } = {}) {
   const findings = [];
+  // Cột của worksheet SAN PM được đọc theo TÊN tiêu đề (alias có kiểm soát) → columns[] luôn ở vị trí logic A:AM
+  const sheets = mappedSheets(raw, title);
   const meta = await sheets.meta();
   const sh = meta.sheets.find(s => s.properties.sheetId === Number(gid));
   if (!sh) throw new Error(`Không tìm thấy worksheet GID ${gid} trong bảng tính`);
   if (sh.properties.title !== title) throw new Error(`Worksheet GID ${gid} tên là "${sh.properties.title}", không phải "${title}" — có thể đã bị đổi tên. Dừng để tránh ghi sai.`);
   const T = quote(title);
+  const lay = await sheets.refreshLayout();
+  if (lay.fatal.length) findings.push('Lỗi tiêu đề (chặn ghi): ' + lay.fatal.join('; '));
+  if (lay.warnings.length) findings.push('Thiếu cột không bắt buộc (ứng dụng không ghi các cột này): ' + lay.warnings.join('; '));
+  if (lay.renamed.length || lay.moved.length) findings.push('Ánh xạ cột theo tên tiêu đề: ' + describeLayout(lay));
   const head = await sheets.gridData(`${T}!A1:${LAST_LETTER}8`);
   const d = head.sheets[0].data[0];
   const rows = d.rowData || [];
@@ -105,7 +112,7 @@ export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rules
       else if (cond.type === 'ONE_OF_RANGE') {
         validation.source = String(cond.values?.[0]?.userEnteredValue || '').replace(/^=/, '');
         try {
-          const src = await sheets.values([validation.source.replace(/\$/g, '')]);
+          const src = await raw.values([validation.source.replace(/\$/g, '')]);
           validation.values = [...new Set((src.valueRanges[0].values || []).flat().map(x => String(x)).filter(x => x.trim() !== ''))];
         } catch (e) { findings.push(`Cột ${L}: không đọc được nguồn dropdown ${validation.source}: ${e.message}`); }
       } else findings.push(`Cột ${L}: kiểu kiểm tra dữ liệu ${cond.type} — hiển thị gần đúng`);
@@ -116,11 +123,9 @@ export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rules
       formula, validation, note: cellAt(0, c).note || null });
   }
   // So khớp tiêu đề với đặc tả A:AM
-  const mismatch = columns.filter((c, i) => c.header.trim() !== SPEC_HEADERS[i]).map(c => `${c.letter}: "${c.header}" (đặc tả: "${SPEC_HEADERS[colIndex(c.letter)]}")`);
+  const mismatch = columns.filter((c, i) => c.header && normHeader(c.header) !== normHeader(SPEC_HEADERS[i]) && !lay.renamed.some(r => r.key === c.letter)).map(c => `${c.letter}: "${c.header}" (đặc tả: "${SPEC_HEADERS[colIndex(c.letter)]}")`);
   if (mismatch.length) findings.push('Tiêu đề khác đặc tả (ứng dụng dùng đúng tiêu đề thật): ' + mismatch.join('; '));
-  const extra = await sheets.gridData(`${T}!${colLetter(NCOLS)}1:${colLetter(NCOLS + 4)}1`).catch(() => null);
-  const extraVals = extra?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.map(v => v.formattedValue).filter(Boolean) || [];
-  if (extraVals.length) findings.push(`Có tiêu đề ngoài A:${LAST_LETTER}: ${extraVals.join(', ')} — ứng dụng không ghi vào đó`);
+  if (lay.unknown.length) findings.push(`Có cột không thuộc mẫu: ${lay.unknown.slice(0, 8).map(u => `${u.letter} "${u.header}"`).join(', ')} — ứng dụng không ghi vào đó`);
 
   const automation = {};
   for (const L of ['A', 'H', 'W']) {
@@ -133,7 +138,7 @@ export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rules
   // RULE ĐIỀN FORM (đọc dạng dữ liệu, không thực thi)
   let rules = [];
   const rs = meta.sheets.find(s => s.properties.sheetId === Number(rulesGid));
-  if (rs) { const v = await sheets.values([`${quote(rs.properties.title)}!A1:J120`]); rules = (v.valueRanges[0].values || []).map(r => r.map(x => String(x).slice(0, 2000))).filter(r => r.some(x => x.trim())); }
+  if (rs) { const v = await raw.values([`${quote(rs.properties.title)}!A1:J120`]); rules = (v.valueRanges[0].values || []).map(r => r.map(x => String(x).slice(0, 2000))).filter(r => r.some(x => x.trim())); }
   else findings.push(`Không thấy sheet RULE ĐIỀN FORM (GID ${rulesGid})`);
   const ps = meta.sheets.find(s => s.properties.sheetId === Number(pricingGid));
   if (!ps) findings.push(`Không thấy sheet BẢNG GIÁ (GID ${pricingGid})`);
@@ -147,9 +152,10 @@ export async function inspectTemplate(sheets, { gid = 0, title = 'SAN PM', rules
     rulesSheet: { title: rs?.properties.title || 'RULE ĐIỀN FORM', gid: rulesGid }, pricingSheet: { title: ps?.properties.title || 'BẢNG GIÁ ', gid: pricingGid },
     headerHeight: d.rowMetadata?.[0]?.pixelSize || 42, rowHeight: d.rowMetadata?.[1]?.pixelSize || 21,
     columns, automation, rules,
+    layout: { phys: lay.phys, moved: lay.moved, renamed: lay.renamed, fatal: lay.fatal, warnings: lay.warnings, identity: lay.identity },
     conditionalFormats: (sh.conditionalFormats || []).slice(0, 200).map(cf => ({ ranges: cf.ranges, type: cf.booleanRule?.condition?.type || (cf.gradientRule ? 'GRADIENT' : null),
       values: (cf.booleanRule?.condition?.values || []).map(v => v.userEnteredValue), format: fmtSummary(cf.booleanRule?.format) })),
-    protectedRanges: (sh.protectedRanges || []).map(p => ({ range: p.range, description: p.description || '', warningOnly: !!p.warningOnly })),
+    protectedRanges: (sh.protectedRanges || []).map(p => ({ range: p.range, description: p.description || '', warningOnly: !!p.warningOnly, canEdit: p.requestingUserCanEdit === true })), // canEdit: Google Account đang kết nối nằm trong danh sách được sửa
     merges: (sh.merges || []).slice(0, 500),
     findings,
   };

@@ -5,6 +5,7 @@ import { modeDir } from '../config.js';
 import { LiveSheets, FakeSheets, fakeSanPm, SPEC_HEADERS, quote } from '../o27/sheets.js';
 import { apiCid } from '../connections.js';
 import { inspectTemplate } from '../o27/template.js';
+import { normHeader, resolveLayout, describeLayout, invalidateLayout } from '../o27/layout.js';
 import { o27Settings } from '../o27/model.js';
 import * as E from '../o27/engine.js';
 import { getTeam, activity, notify, resolveNotification } from './service.js';
@@ -15,36 +16,27 @@ export const FORBIDDEN = ['RULE ĐIỀN FORM', 'TỔNG HỢP', 'SAN DEPOP', 'PAY
 const isForbidden = t => FORBIDDEN.some(f => norm(f) === norm(t));
 
 // ---------- Chuẩn hoá tiêu đề (khác biệt không ảnh hưởng nghiệp vụ) ----------
-export const norm = s => String(s ?? '').normalize('NFC').replace(/[​-‍﻿]/g, '').replace(/\(\s*\*\s*\)/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-const KEY_COLS = { F: 'ID POSHMARK/DEPOP', G: 'ID Cus.', Y: 'Label', Z: 'Design MT', AA: 'Design MS', AB: 'Mockup MT', AC: 'Mockup MS', AD: 'Image MT', AE: 'Image MS', AG: 'Tracking', C: 'Team', D: 'Seller', E: 'Tên acc' };
-// Dynamic Column Mapping: tìm vị trí THỰC TẾ của từng cột theo tiêu đề (chuẩn hoá khoảng trắng, (*), xuống dòng, hoa/thường — KHÔNG fuzzy).
-// Trả về { map: {key → chữ cột}, moved: [...], missing: [...] }. Engine chỉ ghi khi mọi cột nhập liệu đúng vị trí mẫu;
-// cột bị dời → chặn ghi riêng Team đó (không bao giờ ghi nhầm cột), Admin bấm Test Connection sau khi sửa sheet.
+// Dùng CHUNG bộ nhận diện của engine (server/o27/layout.js): chuẩn hoá + alias có kiểm soát, KHÔNG fuzzy.
+export const norm = normHeader;
+// Dynamic Column Mapping: vị trí THỰC TẾ của từng cột theo tiêu đề (vd. "ID Nhà in" = "ID Pressify"). Engine ghi đúng cột thật theo tên;
+// chỉ chặn ghi khi thiếu cột cần thiết / trùng tiêu đề / hai alias cùng xuất hiện.
 const headerCache = new Map(); // spreadsheetId:gid → { at, headers }
 export function cacheHeaders(spreadsheetId, gid, headers) { headerCache.set(`${spreadsheetId}:${gid}`, { at: Date.now(), headers }); }
 export const cachedHeaders = (spreadsheetId, gid) => headerCache.get(`${spreadsheetId}:${gid}`) || null;
+// headers = hàng tiêu đề THẬT (vật lý) của file
 export function resolveColumns(headers) {
-  const n = headers.map(norm); const map = {}; const moved = []; const missing = []; const dup = [];
-  SPEC_HEADERS.forEach((h, i) => {
-    const w = norm(h); const hits = n.reduce((a, x, j) => (x === w ? [...a, j] : a), []);
-    if (!hits.length) { missing.push(h); return; }
-    if (hits.length > 1) dup.push(h);
-    const at = hits.includes(i) ? i : hits[0]; map[h] = colName(at);
-    if (at !== i) moved.push({ header: h, expected: colName(i), actual: colName(at) });
-  });
-  return { map, moved, missing, dup, exact: !moved.length && !missing.length && !dup.length };
+  const lay = resolveLayout(headers);
+  const map = {}; const missing = []; const dup = [];
+  SPEC_HEADERS.forEach((h, i) => { if (lay.phys[i] !== null) map[h] = colName(lay.phys[i]); });
+  for (const m of [...lay.fatal, ...lay.warnings]) { const x = m.match(/^Thiếu cột "([^"]+)"/); if (x) missing.push(x[1]); else dup.push(m); }
+  return { map, moved: lay.moved, renamed: lay.renamed, missing, dup, fatal: lay.fatal, warnings: lay.warnings, exact: !lay.moved.length && !missing.length && !dup.length, ok: lay.ok };
 }
+// Kiểm tra hàng tiêu đề THẬT: issues = mọi khác biệt cần biết; critical = lỗi thật (chặn ghi)
 export function checkHeaders(headers) {
-  const issues = []; const n = headers.map(norm); const want = SPEC_HEADERS.map(norm);
-  const seen = new Map(); n.forEach((h, i) => { if (h && seen.has(h)) issues.push(`Tiêu đề trùng sau chuẩn hoá: "${headers[i]}" (cột ${i + 1} và ${seen.get(h) + 1})`); if (h) seen.set(h, i); });
-  want.forEach((w, i) => {
-    if (n[i] === w) return;
-    const at = n.indexOf(w); const L = colName(i);
-    if (at >= 0) issues.push(`Cột ${L} phải là "${SPEC_HEADERS[i]}" nhưng tiêu đề này đang ở cột ${colName(at)} (cột bị dịch/hoán đổi)`);
-    else issues.push(`Cột ${L}: tiêu đề "${headers[i] ?? ''}" khác mẫu "${SPEC_HEADERS[i]}"`);
-  });
-  const critical = issues.filter(x => Object.keys(KEY_COLS).some(L => x.startsWith(`Cột ${L}:`) || x.startsWith(`Cột ${L} `)) || /trùng|dịch/.test(x));
-  return { ok: !issues.length, issues, critical };
+  const lay = resolveLayout(headers);
+  const info = [...lay.renamed.map(r => `Cột ${r.key}: "${r.header}" được nhận là "${r.spec}" (alias)`), ...lay.moved.map(m => `Cột "${m.header}" nằm ở ${m.actual} (mẫu: ${m.expected}) — ghi theo tên tiêu đề`)];
+  const issues = [...lay.fatal, ...lay.warnings, ...info];
+  return { ok: !lay.fatal.length && !lay.warnings.length, issues, critical: lay.fatal, info, layout: lay };
 }
 function colName(i) { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
 
@@ -111,12 +103,15 @@ export async function testConnection(base, teamId) {
   let tpl;
   try { tpl = await inspectTemplate(sheets, { gid: out.gid, title: sh.properties.title, rulesGid: find('RULE ĐIỀN FORM')?.properties.sheetId ?? -1, pricingGid: find('BẢNG GIÁ')?.properties.sheetId ?? -1 }); }
   catch (e) { step('Đọc mẫu SAN PM', false, e.message); return save(db, team, out, e.status); }
-  const hc = checkHeaders(tpl.columns.map(c => c.header));
-  const rc = resolveColumns(tpl.columns.map(c => c.header)); cacheHeaders(team.sheet_spreadsheet_id, out.gid, tpl.columns.map(c => c.header));
-  out.columnMap = rc.map; out.columnsMoved = rc.moved; out.columnsMissing = rc.missing;
-  if (rc.moved.length) step('Vị trí cột theo tiêu đề', false, rc.moved.slice(0, 5).map(m => `${m.header}: ${m.expected} → ${m.actual}`).join('; ') + ' — chặn ghi Team này cho tới khi sửa sheet'); else step('Vị trí cột theo tiêu đề', true, `Tracking ở cột ${rc.map.Tracking || '?'}`);
-  out.templateOk = step('Template SAN PM hợp lệ', !hc.critical.length, hc.ok ? '39 cột A:AM đúng mẫu' : hc.issues.slice(0, 6).join('; '));
-  out.headerIssues = hc.issues;
+  // tpl.columns đã ở vị trí logic (đọc theo tên tiêu đề); tpl.layout cho biết cột thật
+  const lay = tpl.layout || resolveLayout(tpl.columns.map(c => c.header));
+  invalidateLayout(team.sheet_spreadsheet_id); cacheHeaders(team.sheet_spreadsheet_id, out.gid, tpl.columns.map(c => c.header)); // tiêu đề mới → bỏ bố cục cũ của RIÊNG file này
+  out.columnMap = Object.fromEntries(SPEC_HEADERS.map((h, i) => [h, lay.phys[i] === null ? null : colName(lay.phys[i])]));
+  out.columnsMoved = lay.moved; out.columnsRenamed = lay.renamed; out.columnsMissing = [...lay.fatal, ...lay.warnings].filter(m => m.startsWith('Thiếu cột'));
+  const note = describeLayout(lay);
+  step('Vị trí cột theo tiêu đề', !lay.fatal.length, lay.fatal.length ? lay.fatal.join('; ') + ' — chặn ghi Team này cho tới khi sửa sheet' : `Tracking ở cột ${out.columnMap.Tracking || '?'}${note ? ' · ' + note : ''}`);
+  out.templateOk = step('Template SAN PM hợp lệ', !lay.fatal.length, !lay.fatal.length && !lay.warnings.length ? `39 cột đúng mẫu${note ? ' (ánh xạ theo tên tiêu đề)' : ''}` : [...lay.fatal, ...lay.warnings].slice(0, 6).join('; '));
+  out.headerIssues = [...lay.fatal, ...lay.warnings, ...(note ? [note] : [])];
   const teamOpts = tpl.columns[2]?.validation?.values || [];
   const tv = team.sheet_team_value || team.name;
   const tvOk = !teamOpts.length || teamOpts.some(v => norm(v) === norm(tv));

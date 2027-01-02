@@ -103,14 +103,18 @@ test('Test Connection chỉ đọc + xác nhận nơi ghi', async () => {
   A = S.getTeam(db, A.id); B = S.getTeam(db, B.id); assert.equal(A.dest_active, 1);
 });
 
-test('Test Connection báo lỗi template: tiêu đề bị hoán đổi / Team không có trong dropdown', async () => {
+test('Test Connection: cột bị hoán đổi → ánh xạ theo tên (không chặn); trùng tiêu đề → lỗi template; Team không có trong dropdown', async () => {
   const bad = S.createTeam(db, { code: 'BAD', name: 'Bad', sheet_spreadsheet_id: sid('BAD'), sheet_gid: 9, sheet_team_value: 'Không có' });
   const fk = Y.fakeTeamSheet(S.getTeam(db, bad.id)); const c = fk.sheets[0].cells; const y = c['0,24'].uev, ag = c['0,36'].uev; c['0,24'].uev = ag; c['0,36'].uev = y; // Label ↔ Tracking
   for (const [k, cl] of Object.entries(c)) if (k.endsWith(',2') && cl.dv) cl.dv = { ...cl.dv, condition: { type: 'ONE_OF_LIST', values: [{ userEnteredValue: 'Team Khác' }] } };
   fakes[bad.id] = new FakeSheets(fk, null);
   const r = await Y.testConnection(base(), bad.id);
-  assert.equal(r.ok, false); assert.equal(r.templateOk, false);
+  assert.equal(r.ok, false); assert.equal(r.templateOk, true, 'Label ↔ Tracking đổi chỗ: nhận theo tên tiêu đề');
+  assert.equal(r.columnMap.Tracking, 'Y'); assert.equal(r.columnMap['Label (*)'], 'AK');
   assert.ok(r.steps.some(s => /dropdown/.test(s.name) && !s.ok));
+  c['0,25'].uev = { stringValue: 'Label' }; // hai cột cùng là Label → không xác định được cột đích
+  const r2 = await Y.testConnection(base(), bad.id);
+  assert.equal(r2.templateOk, false); assert.ok(r2.headerIssues.some(x => /Label/.test(x)));
   assert.throws(() => Y.confirmDestination(db, bad.id, 'demo'), /Test Connection/);
   assert.equal(Y.checkHeaders(['Month', 'Date dd/mm/yyyy', 'team(*)']).issues.some(x => x.startsWith('Cột C')), false, 'chuẩn hoá (*)/hoa thường');
 });
