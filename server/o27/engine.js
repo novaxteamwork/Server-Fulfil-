@@ -8,6 +8,7 @@ import { quote, colIndex, isoToSerial, LAST_LETTER } from './a1.js';
 import { INPUT_LETTERS, COLS, COL_BY_KEY } from './template.js';
 import { o27Settings, saveO27Settings, listRows, ensureItems, cellPlan, businessValues, cellValueToSheet, normTracking, cellFields, labelUrlOf, labelKey, LABEL_FORMAT, LABEL_FIELDS, labelFormula, datePattern, attachMockup, mockupFormula, MOCKUP_FORMAT, protectedLetters } from './model.js';
 import { serialToIso } from './a1.js';
+import { mappedSheets, describeLayout } from './layout.js';
 import { fmtDateBy } from './fmt.js';
 import { hasSheetsScope, isUncertain, FakeSheets } from './sheets.js';
 import { legacyClause, legacyBlock } from '../legacyRoute.js';
@@ -55,25 +56,35 @@ function upsert(db, cfg, tpl, item, fields) {
 }
 
 // ---------- Đọc trạng thái nơi ghi (chỉ đọc) ----------
-export async function readState(sheets, cfg, tpl) {
+export async function readState(sheets0, cfg, tpl) {
+  const sheets = io(sheets0, cfg, tpl);
   const meta = await sheets.meta();
   const sh = meta.sheets.find(s => s.properties.sheetId === Number(cfg.gid));
   if (!sh) throw Object.assign(new Error(`Không tìm thấy worksheet GID ${cfg.gid}`), { block: 'schema' });
   if (sh.properties.title !== cfg.sheet_name) throw Object.assign(new Error(`Worksheet GID ${cfg.gid} đang tên "${sh.properties.title}", không phải "${cfg.sheet_name}" (bị đổi tên?)`), { block: 'schema' });
   const T = quote(cfg.sheet_name);
+  // Luôn đọc lại hàng tiêu đề thật → bố cục cột theo TÊN (alias có kiểm soát); cache của file này được cập nhật
+  const lay = await sheets.refreshLayout();
   // render FORMULA: thấy được URL thật bên trong =HYPERLINK(...) ở cột Y (ngày ở dạng số serial)
-  const res = await sheets.values([`${T}!A1:${LAST_LETTER}1`, ...INPUT_LETTERS.map(L => `${T}!${L}2:${L}`)], { major: 'COLUMNS', render: 'FORMULA' });
-  const headers = Array.from({ length: COLS.length }, (_, i) => String(res.valueRanges[0].values?.[i]?.[0] ?? ''));
-  const col = {}; INPUT_LETTERS.forEach((L, i) => { col[L] = (res.valueRanges[i + 1].values?.[0] || []).map(v => String(v ?? '')); });
-  const lastRow = 1 + Math.max(0, ...INPUT_LETTERS.map(L => { const a = col[L]; let n = a.length; while (n && a[n - 1].trim() === '') n--; return n; }));
+  const res = await sheets.values(INPUT_LETTERS.map(L => `${T}!${L}2:${L}`), { major: 'COLUMNS', render: 'FORMULA' });
+  const headers = Array.from({ length: COLS.length }, (_, i) => (lay.phys[i] === null ? '' : String(lay.headers[lay.phys[i]] ?? '')));
+  const col = {}; INPUT_LETTERS.forEach((L, i) => { col[L] = (res.valueRanges[i].values?.[0] || []).map(v => String(v ?? '')); });
+  // Dòng cuối = dòng cuối có DỮ LIỆU thật. Ô chỉ chứa công thức (vd XLOOKUP kéo sẵn tới dòng 999) không tính là "đã dùng";
+  // khi ghi, ô công thức luôn được giữ nguyên (xem kiểm tra dòng đích trong plan).
+  const used = v => { const t = String(v ?? '').trim(); return t !== '' && !t.startsWith('='); };
+  const lastRow = 1 + Math.max(0, ...INPUT_LETTERS.map(L => { const a = col[L]; let n = a.length; while (n && !used(a[n - 1])) n--; return n; }));
   const byTracking = new Map();
   for (const L of ['F', COL_BY_KEY.tracking.letter]) col[L].forEach((v, i) => { const k = normTracking(v); if (k) { const s = byTracking.get(k) || new Set(); s.add(i + 2); byTracking.set(k, s); } });
   const byLabel = new Map(); // chống trùng theo nhãn: URL thật trong HYPERLINK / link / chữ
   (col.Y || []).forEach((v, i) => { const k = labelKey(labelUrlOf(v)); if (k) { const s = byLabel.get(k) || new Set(); s.add(i + 2); byLabel.set(k, s); } });
-  const mismatch = tpl.columns.map((c, i) => (c.header.trim() !== headers[i].trim() ? `${c.letter}: mẫu "${c.header}" ≠ bảng "${headers[i]}"` : null)).filter(Boolean);
-  return { sheetId: sh.properties.sheetId, rowCount: sh.properties.gridProperties?.rowCount || 0, headers, mismatch, col, lastRow, byTracking, byLabel,
-    protectedRanges: sh.protectedRanges || [], merges: sh.merges || [] };
+  // Chỉ lỗi bố cục THẬT mới chặn ghi (thiếu cột cần thiết, trùng tiêu đề, hai alias cùng có). Đổi tên theo alias / dời cột → ghi đúng cột theo tên.
+  const mismatch = [...lay.fatal];
+  const phys = i => (lay.phys[i] ?? i);
+  return { sheetId: sh.properties.sheetId, rowCount: sh.properties.gridProperties?.rowCount || 0, headers, mismatch, layout: { phys: lay.phys, moved: lay.moved, renamed: lay.renamed, warnings: lay.warnings, identity: lay.identity, note: describeLayout(lay) }, physOf: phys,
+    col, lastRow, byTracking, byLabel, protectedRanges: sh.protectedRanges || [], merges: sh.merges || [] };
 }
+// Client Sheets có ánh xạ cột theo tiêu đề của đúng file/worksheet này
+const io = (sheets, cfg, tpl) => mappedSheets(sheets, cfg.sheet_name, tpl?.source === 'spec' ? [] : (tpl?.columns || []).map(c => c.header));
 
 function globalBlockers(ctx, cfg, tpl, { forWrite }) {
   const b = [];
@@ -95,7 +106,7 @@ const rangeHit = (rg, r0, r1, c0, c1) => r0 < (rg.endRowIndex ?? 1e9) && r1 > (r
 
 // ---------- Lập kế hoạch ghi (dùng cho Xem trước và trước mỗi lần ghi) ----------
 export async function plan(ctx, orderIds, { forWrite = false } = {}) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   const gb = globalBlockers(ctx, cfg, tpl, { forWrite });
   let state = null, stateErr = null;
   try { state = await readState(sheets, cfg, tpl); } catch (e) { stateErr = e; }
@@ -106,7 +117,7 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
   const lastB = state ? state.col.B[state.lastRow - 2] || '' : '';
   let nextRow = state ? state.lastRow + 1 : null;
   const plans = [];
-  const ordered = orderIds.map(id => ({ id, rows: listRows(db, mode, tpl, { orderIds: [id] }) }))
+  const ordered = orderIds.map(id => ({ id, rows: listRows(db, mode, tpl, { orderIds: [id], dest: ctx.dest }) }))
     .sort((a, b) => ((a.rows[0]?.date || '9999') < (b.rows[0]?.date || '9999') ? -1 : (a.rows[0]?.date || '9999') > (b.rows[0]?.date || '9999') ? 1 : (a.rows[0]?.stt || 0) - (b.rows[0]?.stt || 0))); // theo ngày bán
   for (const { id, rows } of ordered) {
     const p = { orderId: id, stt: rows[0]?.stt, acc: rows[0]?.acc_name, items: [], blocking: [...gb], blockKind: gb.length ? 'error' : null, global: gb.length > 0, warnings: [], missing: [] };
@@ -156,11 +167,11 @@ export async function plan(ctx, orderIds, { forWrite = false } = {}) {
       }
       // Ô ngoài phạm vi ghi nhưng có dữ liệu người dùng → dòng không trống
       for (const L of INPUT_LETTERS) { const cell = vals[colIndex(L)] || {}; if (cell.userEnteredValue && !cell.userEnteredValue.formulaValue && !it.cells.find(c => c.letter === L && c.category === 'conflict')) { p.blocking.push(`Dòng ${it.row} đã có dữ liệu ở cột ${L} — dòng không an toàn`); p.blockKind ||= 'review'; } }
-      for (const pr of state.protectedRanges) if (!pr.warningOnly) for (const c of it.cells.filter(x => x.category === 'write')) {
-        const ci = colIndex(c.letter);
+      for (const pr of state.protectedRanges) if (!pr.warningOnly && pr.requestingUserCanEdit !== true) for (const c of it.cells.filter(x => x.category === 'write')) {
+        const ci = state.physOf(colIndex(c.letter)); // vùng bảo vệ tính theo cột THẬT
         if (rangeHit(pr.range, it.row - 1, it.row, ci, ci + 1)) { c.category = 'conflict'; c.note = 'Ô được bảo vệ'; p.blocking.push(`Dòng ${it.row} cột ${c.letter} nằm trong vùng được bảo vệ${pr.description ? ` (${pr.description})` : ''}`); p.blockKind ||= 'review'; }
       }
-      for (const m of state.merges) if (rangeHit(m, it.row - 1, it.row, 0, COLS.length)) { p.blocking.push(`Dòng ${it.row} có ô gộp`); p.blockKind ||= 'review'; }
+      for (const m of state.merges) if (rangeHit(m, it.row - 1, it.row, 0, Math.max(COLS.length, ...state.layout.phys.filter(x => x !== null).map(x => x + 1)))) { p.blocking.push(`Dòng ${it.row} có ô gộp`); p.blockKind ||= 'review'; }
     }
     for (const p of plans) p.blocking = [...new Set(p.blocking)];
   }
@@ -279,7 +290,7 @@ export function queueOrders(ctx, orderIds) {
 }
 
 async function syncOne(ctx, orderId, { auto }) {
-  const { db, mode, tpl, sheets } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   ensureItems(db, [orderId], tpl);
   const items = db.prepare('SELECT id, order_id, pos FROM o27_items WHERE order_id = ? AND deleted_at IS NULL ORDER BY pos, id').all(orderId);
   // 1) Lần trước không chắc kết quả → xác minh trước, KHÔNG ghi lại vội
@@ -324,7 +335,7 @@ async function syncOne(ctx, orderId, { auto }) {
     }
     planned.push({ itemId: it.itemId, row: it.row, cells });
   }
-  const vals = listRows(db, mode, tpl, { orderIds: [orderId] })[0];
+  const vals = listRows(db, mode, tpl, { orderIds: [orderId], dest: ctx.dest })[0];
   const written = { tracking: vals.tracking, label: vals.label, id_pm: vals.id_pm };
   tx(db, () => { for (const pl of planned) upsert(db, cfg, tpl, { id: pl.itemId, order_id: orderId }, { synchronization_status: 'writing', destination_row_number: pl.row, verification_data: JSON.stringify({ planned: pl, written, at: now() }), last_error: null, template_version: tpl.version }); });
   try {
@@ -400,7 +411,7 @@ export function requeue(ctx, orderIds) {
 
 // ---------- Tìm dòng trên SAN PM theo danh tính đơn (dòng có thể đã bị sắp xếp/chèn) ----------
 export async function locate(ctx, orderId) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   const recs = db.prepare(`SELECT * FROM o27_sync WHERE local_order_id = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status = 'synced' ORDER BY local_order_item_id`).all(orderId, cfg.spreadsheet_id, cfg.gid);
   if (!recs.length) throw new Error('Đơn chưa được đồng bộ lên SAN PM');
   const ver = JSON.parse(recs[0].verification_data || '{}');
@@ -414,11 +425,11 @@ export async function locate(ctx, orderId) {
 
 // ---------- Nhãn cập nhật: xem trước + cập nhật F / Y / Tracking (AK) sau khi xác nhận ----------
 export async function labelUpdatePreview(ctx, orderId) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   const recs = db.prepare(`SELECT * FROM o27_sync WHERE local_order_id = ? AND destination_spreadsheet_id = ? AND destination_worksheet_gid = ? AND synchronization_status = 'synced' ORDER BY local_order_item_id`).all(orderId, cfg.spreadsheet_id, cfg.gid);
   if (!recs.length) throw new Error('Đơn chưa được đồng bộ lên SAN PM');
   const ver = JSON.parse(recs[0].verification_data || '{}').written || {};
-  const cur = listRows(db, mode, tpl, { orderIds: [orderId] })[0];
+  const cur = listRows(db, mode, tpl, { orderIds: [orderId], dest: ctx.dest })[0];
   const state = await readState(sheets, cfg, tpl);
   const rows = [...(state.byTracking.get(normTracking(ver.tracking || ver.id_pm)) || [])].sort((a, b) => a - b);
   const warnings = [];
@@ -434,7 +445,7 @@ export async function labelUpdatePreview(ctx, orderId) {
     dependent: ['W Key / H ID Order: do bảng tự sinh (theo ID POSHMARK) — ứng dụng không ghi', 'Không đổi sản phẩm, design, earning, trạng thái, thông tin người bán'], warnings, canApply: rows.length > 0 && rows.length === recs.length && cells.length > 0 };
 }
 export async function labelUpdateApply(ctx, orderId) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {
     const gb = globalBlockers(ctx, cfg, tpl, { forWrite: true }); if (gb.length) throw new Error(gb.join('; '));
     const pv = await labelUpdatePreview(ctx, orderId);
@@ -449,7 +460,7 @@ export async function labelUpdateApply(ctx, orderId) {
     }
     await sheets.batchUpdate(requests);
     if (await checkPlanned(sheets, cfg, planned) !== 'match') throw new Error('Đã gửi cập nhật nhưng đọc lại chưa khớp — kiểm tra SAN PM');
-    const cur = listRows(db, mode, tpl, { orderIds: [orderId] })[0];
+    const cur = listRows(db, mode, tpl, { orderIds: [orderId], dest: ctx.dest })[0];
     tx(db, () => { for (const r of db.prepare("SELECT * FROM o27_sync WHERE local_order_id = ? AND destination_spreadsheet_id = ? AND synchronization_status = 'synced'").all(orderId, cfg.spreadsheet_id)) {
       const v = JSON.parse(r.verification_data || '{}'); v.written = { tracking: cur.tracking, label: cur.label, id_pm: cur.id_pm }; v.labelUpdatedAt = now();
       db.prepare('UPDATE o27_sync SET verification_data = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(v), now(), r.id); } });
@@ -473,7 +484,7 @@ export { isoToSerial, COLS };
 // Chỉ đụng tới ô cột Y có link http(s) (giữ nguyên URL gốc, không đổi quyền Drive); không đổi nền/viền; không đụng cột khác.
 export const LABEL_COL_WIDTH = 70;
 export async function normalizeLabelColumn(ctx, { apply = false } = {}) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {
     const state = await readState(sheets, cfg, tpl);
     const yi = colIndex('Y');
@@ -492,8 +503,9 @@ export async function normalizeLabelColumn(ctx, { apply = false } = {}) {
       const ok = v.userEnteredValue?.formulaValue === want && tf.bold === true && red && f.horizontalAlignment === 'CENTER' && !(v.textFormatRuns || []).length;
       if (!ok) changes.push({ row, url, from: v.userEnteredValue?.formulaValue || v.userEnteredValue?.stringValue || '' });
     });
-    const prot = state.protectedRanges.filter(pr => !pr.warningOnly);
-    const hitProt = r => prot.some(pr => { const p = pr.range; return (r - 1) < (p.endRowIndex ?? 1e9) && r > (p.startRowIndex ?? 0) && yi < (p.endColumnIndex ?? 1e9) && yi + 1 > (p.startColumnIndex ?? 0); });
+    const prot = state.protectedRanges.filter(pr => !pr.warningOnly && pr.requestingUserCanEdit !== true);
+    const hitProt = r => prot.some(pr => { const p = pr.range; return (r - 1) < (p.endRowIndex ?? 1e9) && r > (p.startRowIndex ?? 0) && py < (p.endColumnIndex ?? 1e9) && py + 1 > (p.startColumnIndex ?? 0); });
+    const py = state.physOf(yi);
     const blocked = changes.filter(x => hitProt(x.row)); const todo = changes.filter(x => !hitProt(x.row));
     const res = { width, widthChange: width !== LABEL_COL_WIDTH, changes: todo.length, rows: todo.map(x => x.row), blocked: blocked.map(x => x.row), applied: false };
     if (!apply || (!todo.length && !res.widthChange)) return res;
@@ -513,7 +525,7 @@ export async function normalizeLabelColumn(ctx, { apply = false } = {}) {
 
 // ---------- Mockup MT cho dòng ĐÃ đồng bộ: chỉ ghi ô AB khi còn trống (không đồng bộ lại cả đơn, không tạo dòng mới) ----------
 export async function fillMockupCells(ctx, orderIds) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   if (!orderIds.length) return [];
   const gb = globalBlockers(ctx, cfg, tpl, { forWrite: true });
   if (gb.length) return [{ blocked: gb.join('; ') }];
@@ -598,7 +610,7 @@ export function blankFillDue(db, mode, letters = BLANK_FILL_LETTERS, limit = 20,
   return [...out];
 }
 export async function fillSyncedBlanks(ctx, orderIds, letters = BLANK_FILL_LETTERS) {
-  const { db, mode, sheets, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest);
+  const { db, mode, tpl } = ctx; const cfg = o27Settings(db, mode, ctx.dest); const sheets = io(ctx.sheets, cfg, tpl);
   if (!orderIds.length) return [];
   const gb = globalBlockers(ctx, cfg, tpl, { forWrite: true }); if (gb.length) return [{ blocked: gb.join('; ') }];
   return serialize(`${cfg.spreadsheet_id}:${cfg.gid}`, async () => {

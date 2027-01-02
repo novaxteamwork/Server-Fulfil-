@@ -113,6 +113,7 @@ export function startOAuth(db, res, REDIRECT, cid) {
   const url = authUrl(db, REDIRECT, cid, { bind });
   const state = new URL(url).searchParams.get('state');
   res.cookie(bindCookieName(state), bind, { httpOnly: true, sameSite: 'lax', path: '/oauth', maxAge: STATE_TTL });
+  console.log(`[oauth] Bắt đầu kết nối: ${cid || 'legacy (NovaX)'} · xin cấp quyền lại: ${new URL(url).searchParams.get('prompt')?.includes('consent') ? 'có' : 'không'}`);
   return url;
 }
 const cookieOf = (req, name) => { for (const part of String(req.headers.cookie || '').split(';')) { const [k, ...v] = part.trim().split('='); if (k === name) return decodeURIComponent(v.join('=')); } return null; };
@@ -120,11 +121,13 @@ const cookieOf = (req, name) => { for (const part of String(req.headers.cookie |
 export async function oauthCallback(db, req, res, REDIRECT) {
   const state = String(req.query.state || '');
   if (state) res.clearCookie(bindCookieName(state), { path: '/oauth' });
-  if (req.query.error) return res.redirect(`/google-connections?google=error&msg=${encodeURIComponent(req.query.error === 'access_denied' ? 'Bạn đã huỷ hoặc từ chối cấp quyền' : String(req.query.error))}`);
+  if (req.query.error) { console.log(`[oauth] Google trả lỗi: ${String(req.query.error).slice(0, 80)}`); return res.redirect(`/google-connections?google=error&msg=${encodeURIComponent(req.query.error === 'access_denied' ? 'Bạn đã huỷ hoặc từ chối cấp quyền' : String(req.query.error))}`); }
   try {
     const r = await exchangeCode(db, String(req.query.code || ''), state, REDIRECT, { bind: cookieOf(req, bindCookieName(state)) });
+    console.log(`[oauth] Kết nối thành công: ${r?.cid || 'legacy'} · ${r?.email || ''} · ${(r?.scopes || []).length} quyền`);
     res.redirect(r?.cid ? `/google-connections?google=connected&cid=${encodeURIComponent(r.cid)}` : '/settings?google=connected');
   } catch (e) {
+    console.log(`[oauth] Kết nối thất bại (${e.code || 'lỗi'}): ${String(e.message || e).slice(0, 200)}`);
     const msg = encodeURIComponent(String(e.message || e).slice(0, 300));
     res.redirect(`/google-connections?google=${e.code === 'EMAIL_MISMATCH' ? 'mismatch' : 'error'}&msg=${msg}`);
   }

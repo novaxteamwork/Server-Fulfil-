@@ -56,7 +56,7 @@ export function authUrl(db, redirectUri, cid = null, { bind } = {}) {
   const verifier = b64u(crypto.randomBytes(32));
   const state = putState(db, { cid: cid || null, client_ref: ref, verifier, bind: bind ? sha(bind) : null });
   const prev = c ? getSetting(db, c.is_legacy ? LEGACY_TOKEN_KEY : c.token_key, null) : null;
-  const needConsent = !(prev?.refresh_token && (prev.client_ref || LEGACY_CLIENT) === ref); // chỉ xin consent lại khi chưa có refresh token của đúng Client
+  const needConsent = !(prev?.refresh_token && (prev.client_ref || LEGACY_CLIENT) === ref) || c?.oauth_status === 'error' || prev?.refresh_token_expires_in != null; // xin consent lại khi: chưa có refresh token của đúng Client; token cũ đã hỏng (hết hạn/bị thu hồi); hoặc refresh token CÓ HẠN (app OAuth ở chế độ Testing: 7 ngày) → Google cấp refresh token mới
   const p = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirectUri, response_type: 'code', access_type: 'offline', prompt: needConsent ? 'consent select_account' : 'select_account',
     scope: scopesFor(c).join(' '), state, include_granted_scopes: 'true', code_challenge: b64u(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256' });
   if (c?.expected_email) p.set('login_hint', c.expected_email);
